@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"net/http"
 	"strings"
+	"time"
 
 	"github.com/google/go-github/v66/github"
 	"github.com/shurcooL/githubv4"
@@ -31,6 +32,10 @@ type Client struct {
 	cfg    config.Config
 	tokens TokenResolver
 	logf   logging.Logf
+
+	// sleep and now are the clock rate-limit waits run on; tests replace them.
+	sleep func(context.Context, time.Duration) error
+	now   func() time.Time
 }
 
 // Option customizes a Client.
@@ -58,11 +63,24 @@ func New(opts ...Option) *Client {
 		cfg:    config.Resolve(),
 		tokens: auth.ResolveCandidates,
 		logf:   logging.Nop,
+		sleep:  sleepContext,
+		now:    time.Now,
 	}
 	for _, opt := range opts {
 		opt(c)
 	}
 	return c
+}
+
+// withSleep replaces how rate-limit waits wait, for tests.
+func withSleep(sleep func(context.Context, time.Duration) error) Option {
+	return func(c *Client) { c.sleep = sleep }
+}
+
+// withClock replaces the clock rate-limit resets are measured against, for
+// tests.
+func withClock(now func() time.Time) Option {
+	return func(c *Client) { c.now = now }
 }
 
 // Config reports the resolved GitHub deployment.
@@ -71,6 +89,12 @@ func (c *Client) Config() config.Config { return c.cfg }
 // withTokens runs call against each token candidate in turn, advancing to the
 // next candidate only when the failure looks like an authentication problem.
 func withTokens[T any](c *Client, ctx context.Context, label string, call func(*http.Client) (T, error)) (T, error) {
+	return withTokensReporting(c, ctx, label, noProgress, call)
+}
+
+// withTokensReporting is withTokens with rate-limit waits reported to
+// progress.
+func withTokensReporting[T any](c *Client, ctx context.Context, label string, progress Progress, call func(*http.Client) (T, error)) (T, error) {
 	var zero T
 	candidates, err := c.tokens()
 	if err != nil {
@@ -81,6 +105,12 @@ func withTokens[T any](c *Client, ctx context.Context, label string, call func(*
 			label, candidate.Source, i+1, len(candidates), candidate.Fingerprint())
 
 		httpClient := oauth2.NewClient(ctx, oauth2.StaticTokenSource(&oauth2.Token{AccessToken: candidate.Token}))
+		httpClient.Transport = &rateLimitTransport{
+			base:     httpClient.Transport,
+			progress: progress,
+			sleep:    c.sleep,
+			now:      c.now,
+		}
 		result, err := call(httpClient)
 		if err == nil {
 			return result, nil

@@ -64,7 +64,7 @@ func (r repoRef) String() string { return r.Owner + "/" + r.Name }
 // A repository that cannot be read is skipped rather than failing the stream:
 // the scan ranges over whole organizations, so one archived or restricted
 // repository should not cost the report every other one.
-func (c *Client) searchBranchCommits(ctx context.Context, gql *githubv4.Client, authorID githubv4.ID, window contrib.Range) ([]contrib.Event, error) {
+func (c *Client) searchBranchCommits(ctx context.Context, gql *githubv4.Client, authorID githubv4.ID, window contrib.Range, progress Progress) ([]contrib.Event, error) {
 	// The whole scan hangs off filtering history by author, and GraphQL will
 	// not accept a null there. Report it rather than sending every commit on
 	// every branch through as if the user had written it.
@@ -79,7 +79,8 @@ func (c *Client) searchBranchCommits(ctx context.Context, gql *githubv4.Client, 
 	c.logf("[gray]branch scan repos=%d[-]", len(repos))
 
 	var events []contrib.Event
-	for _, repo := range repos {
+	for i, repo := range repos {
+		progress(fmt.Sprintf("scanning branches · %d of %d: %s", i+1, len(repos), repo))
 		found, err := c.branchCommits(ctx, gql, repo, authorID, window)
 		if errors.Is(err, ErrRateLimited) {
 			// Every repository after this one would wait out the same limit.

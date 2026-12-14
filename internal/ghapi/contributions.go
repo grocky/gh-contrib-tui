@@ -42,13 +42,24 @@ const (
 
 // FetchContributions returns the contribution report for a user over a range.
 func (c *Client) FetchContributions(ctx context.Context, username string, window contrib.Range) (*contrib.Report, error) {
+	return c.FetchContributionsReporting(ctx, username, window, noProgress)
+}
+
+// FetchContributionsReporting is FetchContributions, describing each step to
+// progress as it starts -- including any wait for a rate limit to lift, which
+// can run to minutes and would otherwise look like a hang.
+func (c *Client) FetchContributionsReporting(ctx context.Context, username string, window contrib.Range, progress Progress) (*contrib.Report, error) {
+	if progress == nil {
+		progress = noProgress
+	}
 	c.logf("[gray]rest base=%s[-]", c.cfg.RestBase)
 	c.logf("[gray]graphql endpoint=%s[-]", c.cfg.GraphQLURL)
 	c.logf("[gray]host source=%s[-]", c.cfg.Host)
 
-	return withTokens(c, ctx, "contributions", func(httpClient *http.Client) (*contrib.Report, error) {
+	return withTokensReporting(c, ctx, "contributions", progress, func(httpClient *http.Client) (*contrib.Report, error) {
 		gql := c.newGraphQLClient(httpClient)
 
+		progress("looking up @" + strings.TrimPrefix(username, "@"))
 		report, authorID, err := c.resolveUser(ctx, gql, username)
 		if err != nil {
 			return nil, err
@@ -56,7 +67,7 @@ func (c *Client) FetchContributions(ctx context.Context, username string, window
 
 		var events []contrib.Event
 
-		authored, truncated, err := c.searchAuthored(ctx, gql, report.Login, window)
+		authored, truncated, err := c.searchAuthored(ctx, gql, report.Login, window, progress)
 		if err != nil {
 			return nil, fmt.Errorf("searching authored pull requests and issues: %w", err)
 		}
@@ -65,7 +76,7 @@ func (c *Client) FetchContributions(ctx context.Context, username string, window
 			report.Warnings = append(report.Warnings, truncationWarning("pull request and issue search"))
 		}
 
-		reviewed, truncated, err := c.searchReviews(ctx, gql, report.Login, window)
+		reviewed, truncated, err := c.searchReviews(ctx, gql, report.Login, window, progress)
 		if err != nil {
 			return nil, fmt.Errorf("searching reviews: %w", err)
 		}
@@ -74,7 +85,7 @@ func (c *Client) FetchContributions(ctx context.Context, username string, window
 			report.Warnings = append(report.Warnings, truncationWarning("review search"))
 		}
 
-		commits, commitWarnings, err := c.searchCommits(ctx, httpClient, report.Login, window)
+		commits, commitWarnings, err := c.searchCommits(ctx, httpClient, report.Login, window, progress)
 		switch {
 		case err == nil:
 			events = append(events, commits...)
@@ -98,7 +109,7 @@ func (c *Client) FetchContributions(ctx context.Context, username string, window
 		// Strictly after the commit search, so that when the same commit turns
 		// up in both streams the default-branch copy is the one dedupe keeps
 		// and a landed commit is never labelled with a branch.
-		branched, err := c.searchBranchCommits(ctx, gql, authorID, window)
+		branched, err := c.searchBranchCommits(ctx, gql, authorID, window, progress)
 		switch {
 		case err == nil:
 			events = append(events, branched...)
@@ -142,11 +153,11 @@ func (c *Client) resolveUser(ctx context.Context, gql *githubv4.Client, username
 }
 
 // searchAuthored collects the pull requests and issues opened in the window.
-func (c *Client) searchAuthored(ctx context.Context, gql *githubv4.Client, login string, window contrib.Range) ([]contrib.Event, bool, error) {
+func (c *Client) searchAuthored(ctx context.Context, gql *githubv4.Client, login string, window contrib.Range, progress Progress) ([]contrib.Event, bool, error) {
 	query := fmt.Sprintf("author:%s created:%s..%s", login, day(window.From), day(window.To))
 
 	var events []contrib.Event
-	truncated, err := paginate(ctx, c, func(cursor *githubv4.String) (pageInfoFragment, error) {
+	truncated, err := paginate(ctx, c, progress, "searching pull requests and issues", func(cursor *githubv4.String) (pageInfoFragment, error) {
 		var q authoredSearchQuery
 		vars := map[string]any{"query": githubv4.String(query), "cursor": cursor}
 		if err := gql.Query(ctx, &q, vars); err != nil {
@@ -184,11 +195,11 @@ func (c *Client) searchAuthored(ctx context.Context, gql *githubv4.Client, login
 // on review time, so it asks for every pull request the user has reviewed that
 // was touched since the window opened -- a superset -- and each review carries
 // its own timestamp for the domain layer to filter on.
-func (c *Client) searchReviews(ctx context.Context, gql *githubv4.Client, login string, window contrib.Range) ([]contrib.Event, bool, error) {
+func (c *Client) searchReviews(ctx context.Context, gql *githubv4.Client, login string, window contrib.Range, progress Progress) ([]contrib.Event, bool, error) {
 	query := fmt.Sprintf("is:pr reviewed-by:%s updated:>=%s", login, day(window.From))
 
 	var events []contrib.Event
-	truncated, err := paginate(ctx, c, func(cursor *githubv4.String) (pageInfoFragment, error) {
+	truncated, err := paginate(ctx, c, progress, "searching reviews", func(cursor *githubv4.String) (pageInfoFragment, error) {
 		var q reviewSearchQuery
 		vars := map[string]any{
 			"query":  githubv4.String(query),
@@ -222,20 +233,45 @@ func (c *Client) searchReviews(ctx context.Context, gql *githubv4.Client, login 
 // searchCommits collects commits authored in the window. This is the one
 // stream with no GraphQL equivalent, so it goes through REST search. Its
 // warnings say where the result is short.
-func (c *Client) searchCommits(ctx context.Context, httpClient *http.Client, login string, window contrib.Range) ([]contrib.Event, []string, error) {
+func (c *Client) searchCommits(ctx context.Context, httpClient *http.Client, login string, window contrib.Range, progress Progress) ([]contrib.Event, []string, error) {
 	rest, err := c.newRESTClient(httpClient)
 	if err != nil {
 		return nil, nil, err
 	}
-	return c.searchCommitRange(ctx, rest, login, window)
+	s := commitSearch{c: c, rest: rest, login: login, whole: window, progress: progress}
+	return s.searchRange(ctx, window)
+}
+
+// commitSearch is one fetch's commit search, which may run as several
+// searches over pieces of the window.
+type commitSearch struct {
+	c        *Client
+	rest     *github.Client
+	login    string
+	whole    contrib.Range
+	progress Progress
+}
+
+// describe says which search is running, naming the piece of the window once
+// the window has been split.
+func (s commitSearch) describe(window contrib.Range, page int) string {
+	msg := "searching commits"
+	if window != s.whole {
+		msg += fmt.Sprintf(" %s to %s", day(window.From), day(window.To))
+	}
+	if page > 1 {
+		msg += fmt.Sprintf(" · page %d", page)
+	}
+	return msg
 }
 
 // searchCommitRange searches one stretch of the window. Search returns at
 // most searchResultCap results, so a stretch holding more than that is split
 // in half and each half searched in turn, until every piece can be seen whole.
 // The first page reports the total, so a window that fits costs nothing extra.
-func (c *Client) searchCommitRange(ctx context.Context, rest *github.Client, login string, window contrib.Range) ([]contrib.Event, []string, error) {
-	query := fmt.Sprintf("author:%s author-date:%s..%s", login, day(window.From), day(window.To))
+func (s commitSearch) searchRange(ctx context.Context, window contrib.Range) ([]contrib.Event, []string, error) {
+	c := s.c
+	query := fmt.Sprintf("author:%s author-date:%s..%s", s.login, day(window.From), day(window.To))
 
 	var (
 		events []contrib.Event
@@ -243,10 +279,11 @@ func (c *Client) searchCommitRange(ctx context.Context, rest *github.Client, log
 	)
 	opts := &github.SearchOptions{ListOptions: github.ListOptions{PerPage: searchPageSize}}
 	for page := 1; ; page++ {
+		s.progress(s.describe(window, page))
 		if err := c.searches.wait(ctx); err != nil {
 			return nil, nil, err
 		}
-		result, resp, err := rest.Search.Commits(ctx, query, opts)
+		result, resp, err := s.rest.Search.Commits(ctx, query, opts)
 		if err != nil {
 			return nil, nil, err
 		}
@@ -255,7 +292,7 @@ func (c *Client) searchCommitRange(ctx context.Context, rest *github.Client, log
 			total = result.GetTotal()
 			if first, second, ok := splitWindow(window); ok && total > searchResultCap {
 				c.logf("[gray]commit search %s..%s has %d results; splitting it[-]", day(window.From), day(window.To), total)
-				return c.searchCommitHalves(ctx, rest, login, first, second)
+				return s.searchHalves(ctx, first, second)
 			}
 		}
 
@@ -285,12 +322,12 @@ func (c *Client) searchCommitRange(ctx context.Context, rest *github.Client, log
 	return events, nil, nil
 }
 
-func (c *Client) searchCommitHalves(ctx context.Context, rest *github.Client, login string, first, second contrib.Range) ([]contrib.Event, []string, error) {
-	a, aWarnings, err := c.searchCommitRange(ctx, rest, login, first)
+func (s commitSearch) searchHalves(ctx context.Context, first, second contrib.Range) ([]contrib.Event, []string, error) {
+	a, aWarnings, err := s.searchRange(ctx, first)
 	if err != nil {
 		return nil, nil, err
 	}
-	b, bWarnings, err := c.searchCommitRange(ctx, rest, login, second)
+	b, bWarnings, err := s.searchRange(ctx, second)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -315,11 +352,17 @@ func dayStart(t time.Time) time.Time {
 	return time.Date(t.Year(), t.Month(), t.Day(), 0, 0, 0, 0, time.UTC)
 }
 
-// paginate walks a GraphQL search connection, pacing each page, and reports
-// whether it stopped at maxSearchPages with results still unread.
-func paginate(ctx context.Context, c *Client, page func(cursor *githubv4.String) (pageInfoFragment, error)) (bool, error) {
+// paginate walks a GraphQL search connection, pacing each page and
+// announcing it as describe, and reports whether it stopped at maxSearchPages
+// with results still unread.
+func paginate(ctx context.Context, c *Client, progress Progress, describe string, page func(cursor *githubv4.String) (pageInfoFragment, error)) (bool, error) {
 	var cursor *githubv4.String
 	for i := 0; i < maxSearchPages; i++ {
+		if i == 0 {
+			progress(describe)
+		} else {
+			progress(fmt.Sprintf("%s · page %d", describe, i+1))
+		}
 		if err := c.searches.wait(ctx); err != nil {
 			return false, err
 		}

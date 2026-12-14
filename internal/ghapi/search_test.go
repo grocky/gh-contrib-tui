@@ -156,3 +156,37 @@ func TestFetchContributions_WarnsWhenADayHasMoreCommitsThanSearchReturns(t *test
 		t.Errorf("warnings = %v, want one saying commit search was truncated", report.Warnings)
 	}
 }
+
+func TestFetchContributionsReporting_SaysWhatItIsDoing(t *testing.T) {
+	sleeps := &sleepRecorder{}
+	limitedOnce := false
+	client, _ := contributionsServerWith(t, func(w http.ResponseWriter, r *http.Request) {
+		if !limitedOnce {
+			limitedOnce = true
+			w.WriteHeader(secondaryLimit.status)
+			fmt.Fprint(w, secondaryLimit.body)
+			return
+		}
+		serveCommits(nil)(w, r)
+	}, withSleep(sleeps.sleep))
+
+	var got []string
+	_, err := client.FetchContributionsReporting(t.Context(), "octocat", testWindow(), func(msg string) {
+		got = append(got, msg)
+	})
+	if err != nil {
+		t.Fatalf("FetchContributionsReporting: %v", err)
+	}
+
+	want := []string{
+		"looking up @octocat",
+		"searching pull requests and issues",
+		"searching reviews",
+		"searching commits",
+		"GitHub rate limit reached · retrying in 1m0s",
+		"scanning branches · 1 of 1: acme/repo1",
+	}
+	if strings.Join(got, "\n") != strings.Join(want, "\n") {
+		t.Errorf("progress =\n  %s\nwant\n  %s", strings.Join(got, "\n  "), strings.Join(want, "\n  "))
+	}
+}

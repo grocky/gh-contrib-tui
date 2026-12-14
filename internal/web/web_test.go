@@ -1,7 +1,9 @@
 package web_test
 
 import (
+	"bufio"
 	"context"
+	"encoding/json"
 	"errors"
 	"io"
 	"net/http"
@@ -28,13 +30,25 @@ type fakeService struct {
 	viewer  contrib.Person
 	fetched []string
 	windows []contrib.Range
+
+	// gate, when set, holds every fetch after its first progress message
+	// until the gate is closed.
+	gate chan struct{}
 }
 
-func (f *fakeService) FetchContributions(ctx context.Context, login string, window contrib.Range) (*contrib.Report, error) {
+func (f *fakeService) FetchContributionsReporting(ctx context.Context, login string, window contrib.Range, progress ghapi.Progress) (*contrib.Report, error) {
 	f.mu.Lock()
-	defer f.mu.Unlock()
 	f.fetched = append(f.fetched, login)
 	f.windows = append(f.windows, window)
+	gate := f.gate
+	f.mu.Unlock()
+
+	progress("searching commits")
+	if gate != nil {
+		<-gate
+	}
+	f.mu.Lock()
+	defer f.mu.Unlock()
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
@@ -93,9 +107,13 @@ func (f *fakeCache) Load(login string, window contrib.Range) (reportcache.Entry,
 	return e, ok
 }
 
+// Store keeps incomplete reports out, as reportcache does.
 func (f *fakeCache) Store(login string, _ contrib.Range, report *contrib.Report) error {
 	f.mu.Lock()
 	defer f.mu.Unlock()
+	if report.Incomplete {
+		return nil
+	}
 	f.stored = append(f.stored, login)
 	if f.entries == nil {
 		f.entries = map[string]reportcache.Entry{}
@@ -149,6 +167,7 @@ type fixture struct {
 	teams   *fakeTeams
 	cache   *fakeCache
 	dir     fakeDirectory
+	server  *web.Server
 	handler http.Handler
 }
 
@@ -169,7 +188,9 @@ func newFixture(t *testing.T) *fixture {
 			{Login: "mona", Name: "Mona Lisa", Active: true},
 		}},
 	}
-	f.handler = web.NewServer(f.svc, f.teams, f.cache, f.dir, "github.example.com", nil).Handler()
+	f.server = web.NewServer(f.svc, f.teams, f.cache, f.dir, "github.example.com", nil)
+	t.Cleanup(f.server.Close)
+	f.handler = f.server.Handler()
 	return f
 }
 
@@ -252,20 +273,6 @@ func TestDashboard_ShowsCachedTotalsBusiestFirst(t *testing.T) {
 	}
 }
 
-func TestDashboard_MarksRowsWithoutFreshDataForRefresh(t *testing.T) {
-	t.Parallel()
-	f := newFixture(t)
-	f.cacheFresh(busyReport())
-	stale := quietReport()
-	f.cache.entries["hubot"] = reportcache.Entry{Report: stale, FetchedAt: time.Now().Add(-3 * time.Hour)}
-
-	_, body := f.get(t, "/")
-	mustContain(t, body, `data-refresh="/people/hubot/row"`, "refreshing")
-	if strings.Contains(body, `data-refresh="/people/mona/row"`) {
-		t.Errorf("a fresh row should not be refreshed")
-	}
-}
-
 func TestDashboard_DefaultsToTheTrailingThirtyDays(t *testing.T) {
 	t.Parallel()
 	f := newFixture(t)
@@ -275,19 +282,6 @@ func TestDashboard_DefaultsToTheTrailingThirtyDays(t *testing.T) {
 	if len(f.cache.loads) == 0 || f.cache.loads[0] != want {
 		t.Fatalf("dashboard window = %v, want %v", f.cache.loads, want)
 	}
-}
-
-func TestDashboard_HonoursTheRequestedWindow(t *testing.T) {
-	t.Parallel()
-	f := newFixture(t)
-
-	_, body := f.get(t, "/?from=2026-05&to=2026-07")
-	want, _ := contrib.ParseRange("2026-05", "2026-07")
-	if len(f.cache.loads) == 0 || f.cache.loads[0] != want {
-		t.Fatalf("dashboard window = %v, want %v", f.cache.loads, want)
-	}
-	// Rows refresh, and open, over the same window the page is showing.
-	mustContain(t, body, `/people/mona/row?from=2026-05&amp;to=2026-07`, `/people/mona?from=2026-05&amp;to=2026-07`)
 }
 
 func TestDashboard_RejectsAnUnreadableDate(t *testing.T) {
@@ -323,80 +317,6 @@ func TestDashboard_SaysSoWhenTheTeamIsEmpty(t *testing.T) {
 	mustContain(t, body, "Nobody on your team yet")
 }
 
-func TestRow_FetchesAndCachesAReport(t *testing.T) {
-	t.Parallel()
-	f := newFixture(t)
-
-	code, body := f.get(t, "/people/mona/row")
-	if code != http.StatusOK {
-		t.Fatalf("GET row = %d, want 200", code)
-	}
-	mustContain(t, body, `data-total="5"`, "Mona Lisa", "just now")
-	if strings.Contains(body, `data-refresh="`) {
-		t.Errorf("a freshly fetched row should not ask to be refreshed again")
-	}
-	if len(f.cache.stored) != 1 || f.cache.stored[0] != "mona" {
-		t.Errorf("stored = %v, want [mona]", f.cache.stored)
-	}
-}
-
-func TestRow_ReportsAFailedFetch(t *testing.T) {
-	t.Parallel()
-	f := newFixture(t)
-	f.svc.errs = map[string]error{"mona": errors.New("rate limited\nretry later")}
-
-	_, body := f.get(t, "/people/mona/row")
-	mustContain(t, body, "failed: rate limited")
-	if strings.Contains(body, "retry later") {
-		t.Errorf("only the first line of an error belongs on a row")
-	}
-}
-
-func TestDetails_ShowsTheProfileAndItsContributions(t *testing.T) {
-	t.Parallel()
-	f := newFixture(t)
-
-	code, body := f.get(t, "/people/mona")
-	if code != http.StatusOK {
-		t.Fatalf("GET /people/mona = %d, want 200", code)
-	}
-	mustContain(t, body,
-		`<img class="avatar" src="https://avatars.example.com/mona"`,
-		"Mona Lisa",
-		`href="https://github.example.com/mona"`,
-		// Summary.
-		`data-stat="total">5<`, `data-stat="commits">2<`, `data-stat="prs">1<`,
-		`data-stat="issues">1<`, `data-stat="reviews">1<`, "1 merged",
-		// Repositories, busiest first.
-		"acme/api", "acme/web",
-		// Contributions, linked, labelled, and with unmerged branches named.
-		`href="https://example.com/pr/1"`, ">merged<", ">review<",
-		"acme/web@feature-x",
-		// Titles are text, never markup.
-		"Fix &lt;script&gt; escaping",
-	)
-	if strings.Index(body, "acme/api") > strings.Index(body, "acme/web") {
-		t.Errorf("acme/api (3) should be listed above acme/web (2)")
-	}
-	if got := f.svc.windows; len(got) != 1 || got[0] != contrib.TrailingMonths(3) {
-		t.Errorf("details window = %v, want the trailing three months", got)
-	}
-}
-
-func TestDetails_FallsBackToInitialsWithoutAnAvatar(t *testing.T) {
-	t.Parallel()
-	f := newFixture(t)
-	r := busyReport()
-	r.AvatarURL = ""
-	f.svc.reports["mona"] = r
-
-	_, body := f.get(t, "/people/mona")
-	if strings.Contains(body, `<img class="avatar"`) {
-		t.Errorf("no avatar URL should mean no image")
-	}
-	mustContain(t, body, `class="avatar initials">M<`)
-}
-
 func TestDetails_UsesAFreshCachedReport(t *testing.T) {
 	t.Parallel()
 	f := newFixture(t)
@@ -407,44 +327,6 @@ func TestDetails_UsesAFreshCachedReport(t *testing.T) {
 	if n := f.svc.fetchCount(); n != 0 {
 		t.Errorf("fetched %d times with a fresh report cached", n)
 	}
-}
-
-func TestDetails_ShowsAStaleReportWhenTheRefreshFails(t *testing.T) {
-	t.Parallel()
-	f := newFixture(t)
-	f.cache.entries = map[string]reportcache.Entry{
-		"mona": {Report: busyReport(), FetchedAt: time.Now().Add(-5 * time.Hour)},
-	}
-	f.svc.errs = map[string]error{"mona": errors.New("network down")}
-
-	code, body := f.get(t, "/people/mona")
-	if code != http.StatusOK {
-		t.Fatalf("GET /people/mona = %d, want 200 with the stale report", code)
-	}
-	mustContain(t, body, "Mona Lisa", "network down", "5h ago")
-}
-
-func TestDetails_UnknownUserIsNotFound(t *testing.T) {
-	t.Parallel()
-	f := newFixture(t)
-
-	code, body := f.get(t, "/people/ghost")
-	if code != http.StatusNotFound {
-		t.Fatalf("GET /people/ghost = %d, want 404", code)
-	}
-	mustContain(t, body, "ghost")
-}
-
-func TestDetails_FetchFailureIsABadGateway(t *testing.T) {
-	t.Parallel()
-	f := newFixture(t)
-	f.svc.errs = map[string]error{"mona": errors.New("network down")}
-
-	code, body := f.get(t, "/people/mona")
-	if code != http.StatusBadGateway {
-		t.Fatalf("GET /people/mona = %d, want 502", code)
-	}
-	mustContain(t, body, "network down")
 }
 
 func TestRequireHost(t *testing.T) {
@@ -473,24 +355,6 @@ func TestRequireHost(t *testing.T) {
 				t.Errorf("RequireHost(%q) = %d, want %d", tc.host, rec.Code, tc.want)
 			}
 		})
-	}
-}
-
-// A browser drops in-flight requests when the page navigates away, which is
-// what clicking into someone's details does while other rows are still
-// loading. The fetch is worth finishing anyway: it is the cache the next page
-// load paints from.
-func TestRow_FinishesTheFetchWhenTheBrowserGoesAway(t *testing.T) {
-	t.Parallel()
-	f := newFixture(t)
-
-	ctx, cancel := context.WithCancel(t.Context())
-	cancel()
-	req := httptest.NewRequestWithContext(ctx, http.MethodGet, "/people/mona/row", nil)
-	f.serve(req)
-
-	if len(f.cache.stored) != 1 || f.cache.stored[0] != "mona" {
-		t.Errorf("stored = %v, want mona cached despite the client leaving", f.cache.stored)
 	}
 }
 
@@ -590,6 +454,95 @@ func TestDashboard_OffersTheDirectoryForAdding(t *testing.T) {
 	mustContain(t, body, `<form class="add" method="post" action="/team">`, `<option value="octo">Octo Cat</option>`)
 }
 
+type streamEvent struct {
+	name string
+	data struct {
+		Login   string `json:"login"`
+		Message string `json:"message"`
+		HTML    string `json:"html"`
+	}
+}
+
+// parseEvents reads a server-sent event stream.
+func parseEvents(t *testing.T, body string) []streamEvent {
+	t.Helper()
+	var events []streamEvent
+	for _, block := range strings.Split(strings.TrimSpace(body), "\n\n") {
+		var e streamEvent
+		for _, line := range strings.Split(block, "\n") {
+			if name, ok := strings.CutPrefix(line, "event: "); ok {
+				e.name = name
+			}
+			if data, ok := strings.CutPrefix(line, "data: "); ok {
+				if err := json.Unmarshal([]byte(data), &e.data); err != nil {
+					t.Fatalf("event data %q: %v", data, err)
+				}
+			}
+		}
+		events = append(events, e)
+	}
+	return events
+}
+
+// stream runs a progress stream to its end, which with the fake service is as
+// soon as every fetch it started has finished.
+func (f *fixture) stream(t *testing.T, target string) []streamEvent {
+	t.Helper()
+	code, body := f.get(t, target)
+	if code != http.StatusOK {
+		t.Fatalf("GET %s = %d: %s", target, code, body)
+	}
+	return parseEvents(t, body)
+}
+
+func eventNames(events []streamEvent) string {
+	names := make([]string, 0, len(events))
+	for _, e := range events {
+		names = append(names, e.name+":"+e.data.Login)
+	}
+	return strings.Join(names, " ")
+}
+
+func TestDashboard_FollowsRowsWithoutFreshData(t *testing.T) {
+	t.Parallel()
+	f := newFixture(t)
+	f.cacheFresh(busyReport())
+	f.cache.entries["hubot"] = reportcache.Entry{Report: quietReport(), FetchedAt: time.Now().Add(-3 * time.Hour)}
+
+	_, body := f.get(t, "/")
+	mustContain(t, body, `data-progress="/progress?login=hubot"`, `data-login="hubot" data-name="Hubot" data-total="1" data-pending`, "refreshing")
+	if strings.Contains(body, `data-login="mona" data-name="Mona Lisa" data-total="5" data-pending`) {
+		t.Errorf("a fresh row should not be waiting on a fetch")
+	}
+}
+
+func TestDashboard_HasNothingToFollowWhenEveryRowIsFresh(t *testing.T) {
+	t.Parallel()
+	f := newFixture(t)
+	f.cacheFresh(busyReport())
+	f.cacheFresh(quietReport())
+
+	_, body := f.get(t, "/")
+	if strings.Contains(body, "data-progress=") {
+		t.Errorf("a dashboard with nothing to fetch should open no progress stream")
+	}
+}
+
+func TestDashboard_HonoursTheRequestedWindow(t *testing.T) {
+	t.Parallel()
+	f := newFixture(t)
+
+	_, body := f.get(t, "/?from=2026-05&to=2026-07")
+	want, _ := contrib.ParseRange("2026-05", "2026-07")
+	if len(f.cache.loads) == 0 || f.cache.loads[0] != want {
+		t.Fatalf("dashboard window = %v, want %v", f.cache.loads, want)
+	}
+	// Rows fetch, and open, over the same window the page is showing.
+	mustContain(t, body,
+		`data-progress="/progress?from=2026-05&amp;login=hubot&amp;login=mona&amp;to=2026-07"`,
+		`href="/people/mona?from=2026-05&amp;to=2026-07"`)
+}
+
 func TestDashboard_RefreshRefetchesEvenFreshRows(t *testing.T) {
 	t.Parallel()
 	f := newFixture(t)
@@ -597,19 +550,281 @@ func TestDashboard_RefreshRefetchesEvenFreshRows(t *testing.T) {
 	f.cacheFresh(quietReport())
 
 	_, body := f.get(t, "/?refresh=1&from=2026-05")
-	mustContain(t, body, `data-refresh="/people/mona/row?from=2026-05"`, `data-refresh="/people/hubot/row?from=2026-05"`)
-	if strings.Contains(body, "refresh=1&amp;") || strings.Contains(body, "?refresh=1\"") {
-		t.Errorf("links should not carry the refresh on to the pages they open")
+	mustContain(t, body, `data-progress="/progress?from=2026-05&amp;login=hubot&amp;login=mona&amp;refresh=1"`)
+	mustContain(t, body, `href="/people/mona?from=2026-05"`)
+}
+
+func TestProgress_FetchesCachesAndSendsTheNewRow(t *testing.T) {
+	t.Parallel()
+	f := newFixture(t)
+
+	events := f.stream(t, "/progress?login=mona")
+	if got := eventNames(events); !strings.HasSuffix(got, "done:mona end:") {
+		t.Fatalf("events = %s, want mona done then the end", got)
+	}
+	mustContain(t, events[len(events)-2].data.HTML, `data-total="5"`, "Mona Lisa", "just now")
+	if strings.Contains(events[len(events)-2].data.HTML, "data-pending") {
+		t.Errorf("a freshly fetched row should not be waiting on a fetch")
+	}
+	if len(f.cache.stored) != 1 || f.cache.stored[0] != "mona" {
+		t.Errorf("stored = %v, want [mona]", f.cache.stored)
+	}
+	if got := f.svc.windows; len(got) != 1 || got[0] != contrib.TrailingDays(30) {
+		t.Errorf("window = %v, want the dashboard's trailing 30 days", got)
 	}
 }
 
-func TestDetails_RefreshRefetchesAFreshReport(t *testing.T) {
+func TestProgress_ReportsAFailedFetch(t *testing.T) {
+	t.Parallel()
+	f := newFixture(t)
+	f.svc.errs = map[string]error{"mona": errors.New("rate limited\nretry later")}
+
+	events := f.stream(t, "/progress?login=mona")
+	failed := events[len(events)-2]
+	if failed.name != "failed" || failed.data.Message != "rate limited" {
+		t.Fatalf("events = %s, last before the end %+v; want mona failed", eventNames(events), failed)
+	}
+	mustContain(t, failed.data.HTML, "failed: rate limited")
+	if strings.Contains(failed.data.HTML, "retry later") {
+		t.Errorf("only the first line of an error belongs on a row")
+	}
+}
+
+func TestProgress_SendsAFreshCachedRowWithoutFetching(t *testing.T) {
 	t.Parallel()
 	f := newFixture(t)
 	f.cacheFresh(busyReport())
 
-	f.get(t, "/people/mona?refresh=1")
+	events := f.stream(t, "/progress?login=mona")
+	if got := eventNames(events); got != "done:mona end:" {
+		t.Errorf("events = %s", got)
+	}
+	if n := f.svc.fetchCount(); n != 0 {
+		t.Errorf("fetched %d times with a fresh report cached", n)
+	}
+}
+
+func TestProgress_RefreshRefetchesAFreshReport(t *testing.T) {
+	t.Parallel()
+	f := newFixture(t)
+	f.cacheFresh(busyReport())
+
+	f.stream(t, "/progress?login=mona&refresh=1")
 	if n := f.svc.fetchCount(); n != 1 {
 		t.Errorf("fetched %d times, want a refetch past the fresh cache", n)
 	}
+}
+
+func TestProgress_DetailsFallBackToTheDetailsWindow(t *testing.T) {
+	t.Parallel()
+	f := newFixture(t)
+
+	f.stream(t, "/progress?login=mona&view=details")
+	if got := f.svc.windows; len(got) != 1 || got[0] != contrib.TrailingMonths(3) {
+		t.Errorf("window = %v, want the trailing three months", got)
+	}
+}
+
+// Two pages following the same person over the same window -- a dashboard
+// row and a details page, say -- watch one fetch rather than starting two, and
+// both hear what it is doing while it runs.
+func TestProgress_StreamsProgressFromOneSharedFetch(t *testing.T) {
+	t.Parallel()
+	f := newFixture(t)
+	f.svc.gate = make(chan struct{})
+	srv := httptest.NewServer(f.handler)
+	t.Cleanup(srv.Close)
+
+	open := func() *bufio.Reader {
+		req, _ := http.NewRequestWithContext(t.Context(), http.MethodGet, srv.URL+"/progress?login=mona", nil)
+		res, err := srv.Client().Do(req)
+		if err != nil {
+			t.Fatalf("opening a stream: %v", err)
+		}
+		t.Cleanup(func() { res.Body.Close() })
+		return bufio.NewReader(res.Body)
+	}
+	readUntil := func(r *bufio.Reader, want string) {
+		t.Helper()
+		for {
+			line, err := r.ReadString('\n')
+			if err != nil {
+				t.Fatalf("stream ended before %q: %v", want, err)
+			}
+			if strings.Contains(line, want) {
+				return
+			}
+		}
+	}
+
+	first := open()
+	readUntil(first, `"message":"searching commits"`)
+	second := open()
+	readUntil(second, `"message":"searching commits"`)
+
+	close(f.svc.gate)
+	readUntil(first, "event: done")
+	readUntil(second, "event: done")
+	if n := f.svc.fetchCount(); n != 1 {
+		t.Errorf("fetched %d times, want one fetch shared by both streams", n)
+	}
+}
+
+// A browser drops its streams whenever the page navigates, which is what
+// clicking into someone's details does while other rows are still loading.
+// The fetch is worth finishing anyway: it is the cache the next page load
+// paints from.
+func TestProgress_FinishesTheFetchWhenTheBrowserGoesAway(t *testing.T) {
+	t.Parallel()
+	f := newFixture(t)
+
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+	req := httptest.NewRequestWithContext(ctx, http.MethodGet, "/progress?login=mona", nil)
+	f.serve(req)
+
+	deadline := time.Now().Add(5 * time.Second)
+	for {
+		f.cache.mu.Lock()
+		stored := slices.Clone(f.cache.stored)
+		f.cache.mu.Unlock()
+		if len(stored) == 1 && stored[0] == "mona" {
+			return
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("stored = %v, want mona cached despite the client leaving", stored)
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+}
+
+func TestDetails_OpensOnProgressWithoutACurrentReport(t *testing.T) {
+	t.Parallel()
+	f := newFixture(t)
+
+	code, body := f.get(t, "/people/mona")
+	if code != http.StatusOK {
+		t.Fatalf("GET /people/mona = %d, want 200", code)
+	}
+	mustContain(t, body, `data-progress="/progress?login=mona&amp;view=details"`, "fetching contributions")
+	if n := f.svc.fetchCount(); n != 0 {
+		t.Errorf("the page fetched %d times itself; fetching is the stream's job", n)
+	}
+}
+
+func TestDetails_ShowsTheProfileAndItsContributions(t *testing.T) {
+	t.Parallel()
+	f := newFixture(t)
+
+	f.stream(t, "/progress?login=mona&view=details")
+	code, body := f.get(t, "/people/mona")
+	if code != http.StatusOK {
+		t.Fatalf("GET /people/mona = %d, want 200", code)
+	}
+	mustContain(t, body,
+		`<img class="avatar" src="https://avatars.example.com/mona"`,
+		"Mona Lisa",
+		`href="https://github.example.com/mona"`,
+		// Summary.
+		`data-stat="total">5<`, `data-stat="commits">2<`, `data-stat="prs">1<`,
+		`data-stat="issues">1<`, `data-stat="reviews">1<`, "1 merged",
+		// Repositories, busiest first.
+		"acme/api", "acme/web",
+		// Contributions, linked, labelled, and with unmerged branches named.
+		`href="https://example.com/pr/1"`, ">merged<", ">review<",
+		"acme/web@feature-x",
+		// Titles are text, never markup.
+		"Fix &lt;script&gt; escaping",
+	)
+	if strings.Index(body, "acme/api") > strings.Index(body, "acme/web") {
+		t.Errorf("acme/api (3) should be listed above acme/web (2)")
+	}
+	if strings.Contains(body, `id="progress"`) {
+		t.Errorf("a current report should not be shown as still loading")
+	}
+}
+
+func TestDetails_FallsBackToInitialsWithoutAnAvatar(t *testing.T) {
+	t.Parallel()
+	f := newFixture(t)
+	r := busyReport()
+	r.AvatarURL = ""
+	f.cacheFresh(r)
+
+	_, body := f.get(t, "/people/mona")
+	if strings.Contains(body, `<img class="avatar"`) {
+		t.Errorf("no avatar URL should mean no image")
+	}
+	mustContain(t, body, `class="avatar initials">M<`)
+}
+
+func TestDetails_ShowsAStaleReportWhileRefreshingAndAfterTheRefreshFails(t *testing.T) {
+	t.Parallel()
+	f := newFixture(t)
+	f.cache.entries = map[string]reportcache.Entry{
+		"mona": {Report: busyReport(), FetchedAt: time.Now().Add(-5 * time.Hour)},
+	}
+	f.svc.errs = map[string]error{"mona": errors.New("network down")}
+
+	_, body := f.get(t, "/people/mona")
+	mustContain(t, body, "Mona Lisa", "refreshing contributions", "5h ago")
+
+	f.stream(t, "/progress?login=mona&view=details")
+	code, body := f.get(t, "/people/mona")
+	if code != http.StatusOK {
+		t.Fatalf("GET /people/mona = %d, want 200 with the stale report", code)
+	}
+	mustContain(t, body, "Mona Lisa", "refresh failed: network down", "5h ago")
+}
+
+func TestDetails_UnknownUserIsNotFound(t *testing.T) {
+	t.Parallel()
+	f := newFixture(t)
+
+	f.stream(t, "/progress?login=ghost&view=details")
+	code, body := f.get(t, "/people/ghost")
+	if code != http.StatusNotFound {
+		t.Fatalf("GET /people/ghost = %d, want 404", code)
+	}
+	mustContain(t, body, "ghost")
+}
+
+func TestDetails_FetchFailureIsABadGateway(t *testing.T) {
+	t.Parallel()
+	f := newFixture(t)
+	f.svc.errs = map[string]error{"mona": errors.New("network down")}
+
+	f.stream(t, "/progress?login=mona&view=details")
+	code, body := f.get(t, "/people/mona")
+	if code != http.StatusBadGateway {
+		t.Fatalf("GET /people/mona = %d, want 502", code)
+	}
+	mustContain(t, body, "network down")
+}
+
+// An incomplete report cannot be cached, so the reload that follows its fetch
+// is handed the result directly -- once. Looking again fetches again.
+func TestDetails_ShowsAnIncompleteReportOnce(t *testing.T) {
+	t.Parallel()
+	f := newFixture(t)
+	r := busyReport()
+	r.Incomplete = true
+	r.Warnings = []string{"commits unavailable: GitHub rate limit"}
+	f.svc.reports["mona"] = r
+
+	f.stream(t, "/progress?login=mona&view=details")
+	_, body := f.get(t, "/people/mona")
+	mustContain(t, body, "Mona Lisa", "incomplete and was not cached", "commits unavailable: GitHub rate limit")
+
+	_, body = f.get(t, "/people/mona")
+	mustContain(t, body, `data-progress="/progress?login=mona&amp;view=details"`)
+}
+
+func TestDetails_RefreshFollowsAFetchPastAFreshReport(t *testing.T) {
+	t.Parallel()
+	f := newFixture(t)
+	f.cacheFresh(busyReport())
+
+	_, body := f.get(t, "/people/mona?refresh=1")
+	mustContain(t, body, "Mona Lisa", `data-progress="/progress?login=mona&amp;refresh=1&amp;view=details"`)
 }

@@ -17,7 +17,7 @@
     <datalist id="people">{{range .People}}<option value="{{.Login}}">{{.DisplayName}}</option>{{end}}</datalist>
   </form>
   {{if not .Rows}}<p class="faint">Nobody on your team yet. Add someone above.</p>{{end}}
-  <div class="rows" id="rows">
+  <div class="rows" id="rows"{{with .ProgressURL}} data-progress="{{.}}"{{end}}>
     {{range .Rows}}{{template "row" .}}{{end}}
   </div>
 </section>
@@ -31,11 +31,13 @@ if (location.search.includes("refresh=")) {
   url.searchParams.delete("refresh");
   history.replaceState(null, "", url);
 }
-// Rows without a current report fetch one on their own, so a slow fetch holds
-// up one row rather than the page, then the list re-ranks busiest first.
+// Rows without a current report follow their fetches on one stream: each
+// row's status says what its fetch is doing, and the row is swapped for its
+// new self when the fetch is over. The list then re-ranks busiest first.
 (function () {
   const list = document.getElementById("rows");
-  if (!list) return;
+  if (!list || !list.dataset.progress) return;
+  const rowFor = (login) => Array.from(list.children).find((el) => el.dataset.login === login);
   const rank = () => {
     const rows = Array.from(list.children);
     const total = (el) => el.dataset.total === undefined ? -1 : Number(el.dataset.total);
@@ -43,19 +45,24 @@ if (location.search.includes("refresh=")) {
       a.dataset.name.toLowerCase().localeCompare(b.dataset.name.toLowerCase()));
     rows.forEach((el) => list.appendChild(el));
   };
-  list.querySelectorAll("[data-refresh]").forEach(async (el) => {
-    try {
-      const res = await fetch(el.dataset.refresh);
-      if (!res.ok) throw new Error(await res.text());
-      const tpl = document.createElement("template");
-      tpl.innerHTML = (await res.text()).trim();
-      el.replaceWith(tpl.content.firstElementChild);
-    } catch (err) {
-      const status = el.querySelector(".status");
-      if (status) { status.className = "status danger"; status.textContent = "failed: " + err.message; }
-    }
+  const replace = (event) => {
+    const data = JSON.parse(event.data);
+    const old = rowFor(data.login);
+    if (!old || !data.html) return;
+    const tpl = document.createElement("template");
+    tpl.innerHTML = data.html.trim();
+    old.replaceWith(tpl.content.firstElementChild);
     rank();
+  };
+  const stream = new EventSource(list.dataset.progress);
+  stream.addEventListener("progress", (event) => {
+    const data = JSON.parse(event.data);
+    const status = rowFor(data.login)?.querySelector(".status");
+    if (status) { status.className = "status working"; status.textContent = data.message + "…"; }
   });
+  stream.addEventListener("done", replace);
+  stream.addEventListener("failed", replace);
+  stream.addEventListener("end", () => stream.close());
 })();
 </script>
 </body>
@@ -63,9 +70,9 @@ if (location.search.includes("refresh=")) {
 {{end}}
 
 {{define "row"}}
-<div class="row" data-name="{{.DisplayName}}"
+<div class="row" data-login="{{.Person.Login}}" data-name="{{.DisplayName}}"
   {{- with .Report}} data-total="{{.Collection.Calendar.Total}}"{{end}}
-  {{- with .RefreshURL}} data-refresh="{{.}}"{{end}}>
+  {{- if .Pending}} data-pending{{end}}>
   <a class="who" href="{{.Href}}">
     <div class="name">{{.DisplayName}}</div>
     <div class="login">@{{.Person.Login}}</div>

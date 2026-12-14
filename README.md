@@ -207,9 +207,28 @@ Add someone with the field above the team. It suggests from the user
 directory the terminal app collects (`ctrl+u` there refreshes it), and takes
 any login, as the terminal does. `×` on a row removes that person. **Refresh
 all** refetches everyone past the cache, and **refresh** on a details page does
-the same for one person. Rows fetch on their own after the page loads, and a
-fetch carries on even if you click away, so its result is cached for the next
-page.
+the same for one person.
+
+Whatever is not already cached is fetched after the page opens, and the page
+shows each fetch as it goes: which search it is on, which repository's branches
+it is scanning, and any wait for GitHub's rate limit to lift. Rows swap in as
+their fetches finish; a details page reloads when its fetch is done. A fetch
+carries on even if you click away, and two pages asking for the same person
+and dates share one fetch.
+
+### Rate limits
+
+GitHub allows 30 searches a minute, returns at most 1,000 results for any one
+search, and refuses bursts it judges excessive (its "secondary" limits). So the
+app spaces its searches two seconds apart, across everyone being fetched at
+once; splits a commit search with more than 1,000 results into smaller date
+ranges until each can be read whole; and when GitHub does refuse a request,
+waits as long as GitHub asks (or a minute, then two) before trying again. A long
+range fetches slowly rather than failing.
+
+If GitHub is still refusing after that, the report is shown with what it is
+missing and marked incomplete, and is not cached, so the next look fetches
+again rather than serving the gap for an hour.
 
 Both front ends share the team file, the report cache and the directory, so a
 change in one shows up in the other, and whichever ran last leaves the other

@@ -41,6 +41,16 @@ form.window button { font: inherit; padding: 4px 12px; border-radius: 6px; borde
 .banner { border-radius: 6px; padding: 8px 12px; margin-bottom: 16px; }
 .banner.danger { background: color-mix(in srgb, var(--danger) 12%, transparent); color: var(--danger); }
 .banner.warning { background: color-mix(in srgb, var(--warning) 12%, transparent); color: var(--warning); }
+.banner.progress { display: flex; gap: 8px; align-items: center;
+  background: color-mix(in srgb, var(--accent) 10%, transparent); color: var(--text); }
+.spinner { width: 14px; height: 14px; border-radius: 50%; flex: none;
+  border: 2px solid color-mix(in srgb, var(--accent) 30%, transparent); border-top-color: var(--accent);
+  animation: spin .8s linear infinite; }
+@keyframes spin { to { transform: rotate(360deg); } }
+.status.working { color: var(--accent); }
+.status.working::before { content: ""; display: inline-block; width: 8px; height: 8px; margin-right: 6px;
+  border-radius: 50%; background: var(--accent); animation: pulse 1s ease-in-out infinite alternate; }
+@keyframes pulse { from { opacity: .3; } to { opacity: 1; } }
 .faint { color: var(--faint); } .muted { color: var(--muted); }
 .warning { color: var(--warning); } .danger { color: var(--danger); }
 .total { color: var(--success); font-weight: 700; }

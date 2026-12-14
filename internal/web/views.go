@@ -30,6 +30,10 @@ type dashboardPage struct {
 
 	// People is the directory the add field suggests from.
 	People []contrib.Person
+
+	// ProgressURL streams the fetches for rows without a current report;
+	// empty when every row is current.
+	ProgressURL string
 }
 
 type detailsPage struct {
@@ -40,6 +44,10 @@ type detailsPage struct {
 	Report    *contrib.Report
 	FetchedAt time.Time
 	Error     string
+
+	// ProgressURL streams the fetch this page is waiting on; empty when the
+	// report on show is current.
+	ProgressURL string
 }
 
 // rowView is one team member on the dashboard and whatever is known about
@@ -64,14 +72,9 @@ type rowView struct {
 // Href opens the member's details over the dashboard's window.
 func (r rowView) Href() string { return "/people/" + r.Person.Login + r.Query }
 
-// RefreshURL is where the row fetches a current copy of itself, or empty when
-// what it has is current.
-func (r rowView) RefreshURL() string {
-	if !r.Loading && !r.Stale && !r.Refresh {
-		return ""
-	}
-	return "/people/" + r.Person.Login + "/row" + r.Query
-}
+// Pending reports whether the row is waiting on a fetch: it has no report,
+// an old one, or was asked to refresh.
+func (r rowView) Pending() bool { return r.Loading || r.Stale || r.Refresh }
 
 // DisplayName prefers the roster's name, then the report's, then the login.
 func (r rowView) DisplayName() string {
@@ -90,6 +93,8 @@ func (r rowView) Status() string {
 	switch {
 	case r.Err != "":
 		return "failed: " + r.Err
+	case r.Report != nil && r.Report.Incomplete:
+		return "incomplete, not cached · " + ago(r.FetchedAt)
 	case r.Loading:
 		return "loading…"
 	case r.Stale || r.Refresh:
@@ -104,7 +109,7 @@ func (r rowView) StatusClass() string {
 	switch {
 	case r.Err != "":
 		return "danger"
-	case r.Stale:
+	case r.Stale, r.Report != nil && r.Report.Incomplete:
 		return "warning"
 	default:
 		return "faint"

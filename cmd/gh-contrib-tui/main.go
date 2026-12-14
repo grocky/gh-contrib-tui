@@ -91,6 +91,7 @@ func runWeb(ctx context.Context, user string, stdout, stderr io.Writer) error {
 	host := client.Config().Host
 
 	server := web.NewServer(client, teamconfig.Open(host), reportcache.Open(host), directorycache.Open(host), host, logf)
+	defer server.Close()
 	return web.ListenAndServe(ctx, webAddr, server.Handler(), func(base string) {
 		page := base
 		if user = strings.TrimSpace(user); user != "" {

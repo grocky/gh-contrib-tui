@@ -18,7 +18,15 @@
 {{end}}
 {{template "window" .}}
 {{if .Error}}<div class="banner danger">{{.Error}}</div>{{end}}
+{{with .ProgressURL}}
+<div class="banner progress" id="progress" data-progress="{{.}}">
+  <span class="spinner" aria-hidden="true"></span>
+  <span id="progress-message">{{if $.Report}}refreshing{{else}}fetching{{end}} contributions…</span>
+  <span class="faint" id="progress-elapsed"></span>
+</div>
+{{end}}
 {{with .Report}}
+{{if .Incomplete}}<div class="banner warning">This report is incomplete and was not cached. Refresh to try again once GitHub's rate limit lifts.</div>{{end}}
 {{range .Warnings}}<div class="banner warning">{{.}}</div>{{end}}
 {{with .Collection}}
 <section class="panel">
@@ -62,6 +70,33 @@
 </section>
 {{end}}
 </main>
+<script>
+// Follow the fetch this page is waiting on, then reload: by then the result is
+// cached, or held for this page's next load if it could not be.
+(function () {
+  const banner = document.getElementById("progress");
+  if (!banner) return;
+  const message = document.getElementById("progress-message");
+  const elapsed = document.getElementById("progress-elapsed");
+  const started = Date.now();
+  const tick = setInterval(() => {
+    elapsed.textContent = " · " + Math.round((Date.now() - started) / 1000) + "s";
+  }, 1000);
+  const stream = new EventSource(banner.dataset.progress);
+  stream.addEventListener("progress", (event) => {
+    message.textContent = JSON.parse(event.data).message + "…";
+  });
+  const reload = () => {
+    stream.close();
+    clearInterval(tick);
+    const url = new URL(location.href);
+    url.searchParams.delete("refresh");
+    location.replace(url);
+  };
+  stream.addEventListener("done", reload);
+  stream.addEventListener("failed", reload);
+})();
+</script>
 </body>
 </html>
 {{end}}

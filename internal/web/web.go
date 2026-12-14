@@ -15,7 +15,6 @@ import (
 	"slices"
 	"strings"
 	"sync"
-	"time"
 
 	"github.com/grocky/gh-contrib-tui/internal/contrib"
 	"github.com/grocky/gh-contrib-tui/internal/ghapi"
@@ -32,14 +31,10 @@ const (
 	detailsMonths = 3
 )
 
-// fetchTimeout bounds one report fetch. Fetches outlive the request that
-// started them (see fetch), so this is what stops one from running forever.
-const fetchTimeout = 2 * time.Minute
-
 // ContributionService is the GitHub-facing behavior the pages depend on.
 // ghapi.Client satisfies it.
 type ContributionService interface {
-	FetchContributions(ctx context.Context, username string, window contrib.Range) (*contrib.Report, error)
+	FetchContributionsReporting(ctx context.Context, username string, window contrib.Range, progress ghapi.Progress) (*contrib.Report, error)
 	Viewer(ctx context.Context) (contrib.Person, error)
 }
 
@@ -80,6 +75,13 @@ type Server struct {
 
 	// teamMu serializes changes to the roster for the same reason.
 	teamMu sync.Mutex
+
+	// The fetches running in the background, and those that finished in the
+	// last minute; see jobs.go.
+	jobsMu  sync.Mutex
+	running map[string]*job
+	recent  map[string]*job
+	jobsWG  sync.WaitGroup
 }
 
 // NewServer builds a Server for one GitHub host. The report cache and the
@@ -93,6 +95,8 @@ func NewServer(svc ContributionService, teams TeamStore, reports ReportCache, pe
 		host:    host,
 		logf:    logging.OrNop(logf),
 		pages:   template.Must(template.New("").Funcs(templateFuncs).ParseFS(templateFS, "templates/*.html")),
+		running: map[string]*job{},
+		recent:  map[string]*job{},
 	}
 }
 
@@ -105,7 +109,7 @@ func (s *Server) Handler() http.Handler {
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /{$}", s.dashboard)
 	mux.HandleFunc("GET /people/{login}", s.details)
-	mux.HandleFunc("GET /people/{login}/row", s.row)
+	mux.HandleFunc("GET /progress", s.progress)
 	mux.HandleFunc("POST /team", s.addMember)
 	mux.HandleFunc("POST /team/{login}/remove", s.removeMember)
 	return http.NewCrossOriginProtection().Handler(mux)
@@ -175,16 +179,23 @@ func (s *Server) dashboard(w http.ResponseWriter, r *http.Request) {
 	}
 
 	rows := make([]rowView, 0, len(team.Members))
+	var pending []string
 	for _, person := range team.Members {
 		row := rowView{Person: person, Query: query, Loading: true, Refresh: refresh}
 		if entry, ok := s.cached(person.Login, window); ok {
 			row.Report, row.FetchedAt, row.Loading = entry.Report, entry.FetchedAt, false
 			row.Stale = !entry.Fresh
 		}
+		if row.Pending() {
+			pending = append(pending, person.Login)
+		}
 		rows = append(rows, row)
 	}
 	sortRows(rows)
 	page.Rows = rows
+	if len(pending) > 0 {
+		page.ProgressURL = progressURL(pending, query, "", refresh)
+	}
 	s.render(w, http.StatusOK, "dashboard", page)
 }
 
@@ -288,95 +299,63 @@ func (s *Server) directory() []contrib.Person {
 	return people
 }
 
-// row fetches one member's report and renders their dashboard row. The
-// dashboard paints from the cache and asks for these for whoever is missing
-// or stale, so a slow fetch holds up one row rather than the whole page.
-func (s *Server) row(w http.ResponseWriter, r *http.Request) {
-	login := r.PathValue("login")
-	window, query, err := windowFrom(r, contrib.TrailingDays(dashboardDays))
-	if err != nil {
-		http.Error(w, err.Error(), http.StatusBadRequest)
-		return
-	}
-
-	row := rowView{Person: contrib.Person{Login: login}, Query: query}
-	report, err := s.fetch(r.Context(), login, window)
-	if err != nil {
-		row.Err = firstLine(err.Error())
-		if entry, ok := s.cached(login, window); ok {
-			row.Report, row.FetchedAt = entry.Report, entry.FetchedAt
-		}
-	} else {
-		row.Report, row.FetchedAt = report, time.Now()
-	}
-	if row.Report != nil {
-		row.Person.Name = row.Report.Name
-	}
-	s.render(w, http.StatusOK, "row", row)
-}
-
+// details renders one person's history. With a current report cached it is
+// shown at once; otherwise the page opens on the fetch's progress, over
+// whatever older report there is, and reloads when the fetch is done.
 func (s *Server) details(w http.ResponseWriter, r *http.Request) {
 	login := r.PathValue("login")
 	page := detailsPage{Host: s.host, Login: login, From: r.URL.Query().Get("from"), To: r.URL.Query().Get("to")}
 
-	window, _, err := windowFrom(r, contrib.TrailingMonths(detailsMonths))
+	window, query, err := windowFrom(r, contrib.TrailingMonths(detailsMonths))
 	if err != nil {
 		page.Error = err.Error()
 		s.render(w, http.StatusBadRequest, "details", page)
 		return
 	}
 	page.Window = window
-
 	entry, cached := s.cached(login, window)
-	if cached && entry.Fresh && !r.URL.Query().Has("refresh") {
-		page.Report, page.FetchedAt = entry.Report, entry.FetchedAt
-		s.render(w, http.StatusOK, "details", page)
+
+	if st, ok := s.takeRecent(login, window); ok {
+		switch {
+		case st.err == nil:
+			page.Report, page.FetchedAt = st.report, st.finishedAt
+			s.render(w, http.StatusOK, "details", page)
+		case cached:
+			// An old answer that says how old it is beats no answer.
+			page.Report, page.FetchedAt = entry.Report, entry.FetchedAt
+			page.Error = "refresh failed: " + firstLine(st.err.Error())
+			s.render(w, http.StatusOK, "details", page)
+		case errors.Is(st.err, ghapi.ErrUserNotFound):
+			page.Error = fmt.Sprintf("%s: %v", login, st.err)
+			s.render(w, http.StatusNotFound, "details", page)
+		default:
+			page.Error = firstLine(st.err.Error())
+			s.render(w, http.StatusBadGateway, "details", page)
+		}
 		return
 	}
 
-	report, err := s.fetch(r.Context(), login, window)
-	switch {
-	case err == nil:
-		page.Report, page.FetchedAt = report, time.Now()
-		s.render(w, http.StatusOK, "details", page)
-	case cached:
-		// An old answer that says how old it is beats no answer.
+	if cached {
 		page.Report, page.FetchedAt = entry.Report, entry.FetchedAt
-		page.Error = "refresh failed: " + firstLine(err.Error())
-		s.render(w, http.StatusOK, "details", page)
-	case errors.Is(err, ghapi.ErrUserNotFound):
-		page.Error = fmt.Sprintf("%s: %v", login, err)
-		s.render(w, http.StatusNotFound, "details", page)
-	default:
-		page.Error = firstLine(err.Error())
-		s.render(w, http.StatusBadGateway, "details", page)
-	}
-}
-
-// fetch asks GitHub for a report and caches the answer.
-//
-// The fetch is detached from the request's cancellation. A browser drops its
-// in-flight requests whenever the page navigates, which on the dashboard is
-// every click into someone's details while rows are still loading; abandoning
-// those fetches would throw away seconds of GitHub queries whose result is
-// exactly what the next page load wants from the cache.
-func (s *Server) fetch(ctx context.Context, login string, window contrib.Range) (*contrib.Report, error) {
-	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), fetchTimeout)
-	defer cancel()
-
-	report, err := s.svc.FetchContributions(ctx, login, window)
-	if err != nil {
-		s.logf("[red]fetching %s failed: %v[-]", login, err)
-		return nil, err
-	}
-	if s.reports != nil {
-		s.cacheMu.Lock()
-		defer s.cacheMu.Unlock()
-		if err := s.reports.Store(login, window, report); err != nil {
-			s.logf("[yellow]caching %s: %v[-]", login, err)
+		if entry.Fresh && !r.URL.Query().Has("refresh") {
+			s.render(w, http.StatusOK, "details", page)
+			return
 		}
 	}
-	return report, nil
+	page.ProgressURL = progressURL([]string{login}, query, "details", r.URL.Query().Has("refresh"))
+	s.render(w, http.StatusOK, "details", page)
+}
+
+// store caches a fetched report. The cache itself refuses incomplete ones.
+func (s *Server) store(login string, window contrib.Range, report *contrib.Report) {
+	if s.reports == nil {
+		return
+	}
+	s.cacheMu.Lock()
+	defer s.cacheMu.Unlock()
+	if err := s.reports.Store(login, window, report); err != nil {
+		s.logf("[yellow]caching %s: %v[-]", login, err)
+	}
 }
 
 // cached reads the report cache, which may not be configured at all.

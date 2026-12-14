@@ -1,0 +1,62 @@
+#!/bin/sh
+# changelog reads and stamps CHANGELOG.md for releases.
+#
+#   changelog notes VERSION         print VERSION's section; fails if missing or empty
+#   changelog stamp VERSION DATE    turn the Unreleased section into VERSION's,
+#                                   under a fresh, empty Unreleased
+#
+# "Unreleased" is a version name here, so `changelog notes Unreleased` is how a
+# release checks there is something to release.
+set -eu
+
+file=${CHANGELOG:-CHANGELOG.md}
+
+usage() {
+	echo "usage: changelog notes VERSION | changelog stamp VERSION DATE" >&2
+	exit 64
+}
+
+# notes prints a section's body without its heading or surrounding blank lines.
+notes() {
+	awk -v version="$1" '
+		/^## \[/ {
+			if (found) exit
+			if (index($0, "## [" version "]") == 1) { found = 1; next }
+		}
+		found { lines[++n] = $0 }
+		END {
+			if (!found) { print "changelog: no section for " version > "/dev/stderr"; exit 2 }
+			first = 1; while (first <= n && lines[first] ~ /^[[:space:]]*$/) first++
+			last = n; while (last >= first && lines[last] ~ /^[[:space:]]*$/) last--
+			if (first > last) { print "changelog: the " version " section is empty" > "/dev/stderr"; exit 3 }
+			for (i = first; i <= last; i++) print lines[i]
+		}
+	' "$file"
+}
+
+stamp() {
+	version=$1 date=$2
+	if grep -q "^## \[$version\]" "$file"; then
+		echo "changelog: $version is already in $file" >&2
+		exit 1
+	fi
+	notes Unreleased >/dev/null
+	tmp=$(mktemp)
+	awk -v version="$version" -v date="$date" '
+		!done && $0 == "## [Unreleased]" {
+			print; print ""; print "## [" version "] - " date
+			done = 1; next
+		}
+		{ print }
+	' "$file" >"$tmp"
+	mv "$tmp" "$file"
+}
+
+[ $# -ge 1 ] || usage
+cmd=$1
+shift
+case $cmd in
+notes) [ $# -eq 1 ] || usage; notes "$1" ;;
+stamp) [ $# -eq 2 ] || usage; stamp "$1" "$2" ;;
+*) usage ;;
+esac

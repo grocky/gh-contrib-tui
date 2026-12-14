@@ -21,15 +21,18 @@ jobs:
     steps:
       - uses: actions/checkout@v5
         with:
-          fetch-depth: 0 # the changelog walks back to the previous tag
+          fetch-depth: 0 # GoReleaser compares against the previous tag
       - uses: actions/setup-go@v6
         with:
           go-version-file: go.mod
+      # The notes are the version's CHANGELOG.md section, which `make release`
+      # wrote; a tag without one fails here rather than publishing a bare release.
+      - run: scripts/changelog notes "$GITHUB_REF_NAME" > "$RUNNER_TEMP/release-notes.md"
       - uses: goreleaser/goreleaser-action@v6
         with:
           distribution: goreleaser
           version: v2.20.2 # keep in step with GORELEASER_VERSION in the Makefile
-          args: release --clean
+          args: release --clean --release-notes=${{ runner.temp }}/release-notes.md
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
       - uses: actions/attest-build-provenance@v3

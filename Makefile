@@ -98,10 +98,15 @@ release-check: ; $(info $(M) checking the release config...) @ ## validate .gore
 snapshot: ; $(info $(M) building a snapshot release...) @ ## build every release archive into dist/ without publishing
 	$Q $(GORELEASER) release --snapshot --clean
 
-# Pushing the tag is the release: release.yml publishes everything from it.
-# Every check runs before anything is created, so a refusal leaves no trace.
+.PHONY: release-notes
+release-notes: ## print a release's changelog section, e.g. make release-notes VERSION=v0.2.0
+	@scripts/changelog notes "$(VERSION)"
+
+# Pushing the tag is the release: release.yml publishes everything from it, with
+# the version's CHANGELOG.md section as its notes. Every check runs before
+# anything is created, so a refusal leaves no trace.
 .PHONY: release
-release: ; $(info $(M) checking release $(VERSION)...) @ ## tag and push a release, e.g. make release VERSION=v0.2.0
+release: ; $(info $(M) checking release $(VERSION)...) @ ## record the changelog, tag and push a release, e.g. make release VERSION=v0.2.0
 	$Q echo "$(VERSION)" | grep -Eq '^v[0-9]+\.[0-9]+\.[0-9]+$$' \
 		|| { echo "VERSION must look like v1.2.3, got '$(VERSION)'"; exit 1; }
 	$Q test "$$(git branch --show-current)" = main \
@@ -116,7 +121,11 @@ release: ; $(info $(M) checking release $(VERSION)...) @ ## tag and push a relea
 	$Q latest=$$(git tag -l 'v*' --sort=-v:refname | head -1); \
 		test -z "$$latest" || test "$$(printf '%s\n%s\n' "$$latest" "$(VERSION)" | sort -V | tail -1)" = "$(VERSION)" \
 		|| { echo "$(VERSION) is not newer than $$latest"; exit 1; }
+	$Q scripts/changelog notes Unreleased >/dev/null \
+		|| { echo "add what this release changes under Unreleased in CHANGELOG.md first"; exit 1; }
 	$Q $(MAKE) --no-print-directory audit
+	$Q scripts/changelog stamp "$(VERSION)" "$$(date -u +%Y-%m-%d)"
+	$Q git commit -q -m "record $(VERSION) in the changelog" CHANGELOG.md
 	$Q git tag -a "$(VERSION)" -m "$(VERSION)"
 	$Q git push --atomic origin main "refs/tags/$(VERSION)"
 	@echo "Released $(VERSION). Follow it with: gh run watch -R grocky/gh-contrib-tui \$$(gh run list -R grocky/gh-contrib-tui -w release -L 1 --json databaseId -q '.[0].databaseId')"

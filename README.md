@@ -334,10 +334,20 @@ A pushed `v*` tag is the whole release. CI reruns the audit, GoReleaser publishe
 the archives and `checksums.txt` with a provenance attestation, the Homebrew tap
 formula is bumped, and the Go proxy is warmed for `go install`.
 
+The release notes are the version's section of [CHANGELOG.md](CHANGELOG.md), not
+a list of commits. Each change someone using the app would notice adds a line
+under **Unreleased** in the same commit — what it lets them do, not how it was
+built — and `make release` turns that section into the release:
+
 ```sh
 make snapshot                              # dry run: every archive into dist/
-git tag -a v0.1.0 -m v0.1.0 && git push origin v0.1.0
+make release VERSION=v0.2.0                # check, audit, record, tag and push
+make release-notes VERSION=v0.2.0          # print what a release's notes say
 ```
+
+`make release` refuses to run with nothing under Unreleased. Otherwise it renames
+that section to the version and today's date, commits it, and tags and pushes
+that commit.
 
 The tap bump needs a `HOMEBREW_TAP_TOKEN` secret that can push to
 `grocky/homebrew-tap`.

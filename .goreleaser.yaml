@@ -54,12 +54,9 @@ nfpms:
 checksum:
   name_template: checksums.txt
 
+# Release notes come from CHANGELOG.md (see release.yml), not the commit list.
 changelog:
-  sort: asc
-  filters:
-    exclude:
-      - "^\\(?docs\\)?"
-      - "^ci"
+  disable: true
 
 release:
   footer: |

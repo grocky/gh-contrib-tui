@@ -1,0 +1,66 @@
+{{define "details"}}{{template "head" .Login}}
+{{template "top" .Host}}
+<main>
+<p><a href="/">← Team</a></p>
+{{with .Report}}
+<div class="profile">
+  {{if .AvatarURL}}<img class="avatar" src="{{.AvatarURL}}" alt="" width="88" height="88">
+  {{- else}}<div class="avatar initials">{{initial .DisplayName}}</div>{{end}}
+  <div>
+    <h1>{{.DisplayName}}</h1>
+    <a href="https://{{$.Host}}/{{.Login}}">@{{.Login}}</a>
+    <span class="faint"> · fetched {{ago $.FetchedAt}}</span>
+  </div>
+</div>
+{{else}}
+<div class="profile"><h1>{{.Login}}</h1></div>
+{{end}}
+{{template "window" .}}
+{{if .Error}}<div class="banner danger">{{.Error}}</div>{{end}}
+{{with .Report}}
+{{range .Warnings}}<div class="banner warning">{{.}}</div>{{end}}
+{{with .Collection}}
+<section class="panel">
+  <h2>Summary<span class="count">{{date .StartedAt}} – {{date .EndedAt}}</span></h2>
+  <div class="summary">
+    <div class="stat"><div class="value total" data-stat="total">{{.Calendar.Total}}</div><div class="label">contributions</div></div>
+    <div class="stat"><div class="value commit" data-stat="commits">{{.TotalCommits}}</div><div class="label">commits</div></div>
+    <div class="stat"><div class="value pr" data-stat="prs">{{.TotalPullRequests}}</div><div class="label">pull requests ({{.TotalMergedPullRequests}} merged)</div></div>
+    <div class="stat"><div class="value issue" data-stat="issues">{{.TotalIssues}}</div><div class="label">issues</div></div>
+    <div class="stat"><div class="value review" data-stat="reviews">{{.TotalReviews}}</div><div class="label">reviews</div></div>
+  </div>
+</section>
+<div class="charts">
+  <section class="panel">
+    <h2>Contribution calendar</h2>
+    {{template "calendar" (calendar .Calendar 0)}}
+    <div class="legend">less <div class="day l0"></div><div class="day l1"></div><div class="day l2"></div><div class="day l3"></div><div class="day l4"></div> more</div>
+  </section>
+{{end}}
+  <section class="panel">
+    <h2>Repositories</h2>
+    {{with repos .}}
+    <ul class="repos">
+      {{range .}}<li><span>{{.Repo}}</span><span class="faint">{{.Count}} · {{.Percent}}%</span><div class="bar" style="width: {{.Width}}%"></div></li>{{end}}
+    </ul>
+    {{else}}<p class="faint">No contributions in this window.</p>{{end}}
+  </section>
+</div>
+<section class="panel">
+  <h2>Contributions<span class="count">{{len .Collection.Events}}</span></h2>
+  {{with events .}}
+  <table class="events">
+    {{range .}}<tr>
+      <td class="date">{{.Date}}</td>
+      <td><span class="badge {{.Label}}">{{.Label}}</span></td>
+      <td>{{if .URL}}<a href="{{.URL}}" target="_blank" rel="noopener">{{.Title}}</a>{{else}}{{.Title}}{{end}}</td>
+      <td class="where">{{.Location}}</td>
+    </tr>{{end}}
+  </table>
+  {{else}}<p class="faint">No contributions in this window.</p>{{end}}
+</section>
+{{end}}
+</main>
+</body>
+</html>
+{{end}}

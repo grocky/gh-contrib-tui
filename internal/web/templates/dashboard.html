@@ -1,0 +1,70 @@
+{{define "dashboard"}}{{template "head" "Team"}}
+{{template "top" .Host}}
+<main>
+{{template "window" .}}
+{{if .Error}}<div class="banner danger">{{.Error}}</div>{{end}}
+{{if not .Error}}
+<section class="panel">
+  <h2>Team<span class="count">{{len .Rows}} people</span></h2>
+  {{if not .Rows}}<p class="faint">Nobody on your team yet. Add people from the terminal UI (press a on the dashboard).</p>{{end}}
+  <div class="rows" id="rows">
+    {{range .Rows}}{{template "row" .}}{{end}}
+  </div>
+</section>
+{{end}}
+</main>
+<script>
+// Rows without a current report fetch one on their own, so a slow fetch holds
+// up one row rather than the page, then the list re-ranks busiest first.
+(function () {
+  const list = document.getElementById("rows");
+  if (!list) return;
+  const rank = () => {
+    const rows = Array.from(list.children);
+    const total = (el) => el.dataset.total === undefined ? -1 : Number(el.dataset.total);
+    rows.sort((a, b) => total(b) - total(a) ||
+      a.dataset.name.toLowerCase().localeCompare(b.dataset.name.toLowerCase()));
+    rows.forEach((el) => list.appendChild(el));
+  };
+  list.querySelectorAll("[data-refresh]").forEach(async (el) => {
+    try {
+      const res = await fetch(el.dataset.refresh);
+      if (!res.ok) throw new Error(await res.text());
+      const tpl = document.createElement("template");
+      tpl.innerHTML = (await res.text()).trim();
+      el.replaceWith(tpl.content.firstElementChild);
+    } catch (err) {
+      const status = el.querySelector(".status");
+      if (status) { status.className = "status danger"; status.textContent = "failed: " + err.message; }
+    }
+    rank();
+  });
+})();
+</script>
+</body>
+</html>
+{{end}}
+
+{{define "row"}}
+<a class="row" href="{{.Href}}" data-name="{{.DisplayName}}"
+  {{- with .Report}} data-total="{{.Collection.Calendar.Total}}"{{end}}
+  {{- with .RefreshURL}} data-refresh="{{.}}"{{end}}>
+  <div>
+    <div class="name">{{.DisplayName}}</div>
+    <div class="login">@{{.Person.Login}}</div>
+    <div class="status {{.StatusClass}}">{{.Status}}</div>
+  </div>
+  {{with .Report}}{{with .Collection}}
+  <div class="stats">
+    <div class="headline"><span class="total">{{.Calendar.Total}}</span> <span class="muted">contributions</span></div>
+    <div><span class="num commit">{{.TotalCommits}}</span> <span class="muted">commits</span></div>
+    <div><span class="num pr">{{.TotalPullRequests}}</span> <span class="muted">prs ({{.TotalMergedPullRequests}} merged)</span></div>
+    <div><span class="num issue">{{.TotalIssues}}</span> <span class="muted">issues</span></div>
+    <div><span class="num review">{{.TotalReviews}}</span> <span class="muted">reviews</span></div>
+  </div>
+  {{template "calendar" (calendar .Calendar miniWeeks)}}
+  {{end}}{{else}}
+  <div class="stats faint">no data yet</div><div></div>
+  {{end}}
+</a>
+{{end}}

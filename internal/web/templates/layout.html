@@ -1,0 +1,122 @@
+{{define "head"}}<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>{{.}} · gh-contrib</title>
+<style>
+:root {
+  --bg: #ffffff; --panel: #f6f8fa; --text: #1f2328; --muted: #59636e; --faint: #8c959f;
+  --border: #d1d9e0; --accent: #0969da; --success: #1a7f37; --warning: #9a6700;
+  --danger: #cf222e; --purple: #8250df;
+  --l0: #ebedf0; --l1: #9be9a8; --l2: #40c463; --l3: #30a14e; --l4: #216e39;
+}
+@media (prefers-color-scheme: dark) {
+  :root {
+    --bg: #0d1117; --panel: #151b23; --text: #e6edf3; --muted: #8b949e; --faint: #6e7681;
+    --border: #30363d; --accent: #58a6ff; --success: #3fb950; --warning: #d29922;
+    --danger: #f85149; --purple: #bc8cff;
+    --l0: #161b22; --l1: #0e4429; --l2: #006d32; --l3: #26a641; --l4: #39d353;
+  }
+}
+* { box-sizing: border-box; }
+body { margin: 0; background: var(--bg); color: var(--text);
+  font: 14px/1.5 -apple-system, BlinkMacSystemFont, "Segoe UI", Helvetica, Arial, sans-serif; }
+a { color: var(--accent); text-decoration: none; }
+a:hover { text-decoration: underline; }
+header.top { display: flex; align-items: center; justify-content: space-between;
+  padding: 12px 24px; border-bottom: 1px solid var(--border); }
+header.top .brand { font-weight: 700; color: #fff; background: var(--accent); padding: 2px 8px; border-radius: 4px; }
+header.top .host { color: var(--faint); }
+main { max-width: 1100px; margin: 0 auto; padding: 16px 24px 48px; }
+.panel { border: 1px solid var(--border); border-radius: 8px; padding: 12px 16px; margin-bottom: 16px; }
+.panel h2 { margin: 0 0 8px; font-size: 13px; color: var(--muted); text-transform: uppercase; letter-spacing: .04em; }
+.panel h2 .count { text-transform: none; color: var(--faint); font-weight: normal; margin-left: 6px; }
+form.window { display: flex; gap: 12px; align-items: center; flex-wrap: wrap; }
+form.window label { color: var(--muted); }
+form.window input { background: var(--bg); color: var(--text); border: 1px solid var(--border);
+  border-radius: 6px; padding: 4px 8px; width: 9em; font: inherit; }
+form.window button { font: inherit; padding: 4px 12px; border-radius: 6px; border: 1px solid var(--border);
+  background: var(--panel); color: var(--text); cursor: pointer; }
+.banner { border-radius: 6px; padding: 8px 12px; margin-bottom: 16px; }
+.banner.danger { background: color-mix(in srgb, var(--danger) 12%, transparent); color: var(--danger); }
+.banner.warning { background: color-mix(in srgb, var(--warning) 12%, transparent); color: var(--warning); }
+.faint { color: var(--faint); } .muted { color: var(--muted); }
+.warning { color: var(--warning); } .danger { color: var(--danger); }
+.total { color: var(--success); font-weight: 700; }
+.commit { color: var(--accent); } .authored, .pr { color: var(--success); }
+.issue { color: var(--warning); } .reviewed, .review { color: var(--purple); }
+
+/* Dashboard rows. */
+.rows { display: flex; flex-direction: column; }
+a.row { display: grid; grid-template-columns: 220px 1fr auto; gap: 16px; align-items: start;
+  padding: 10px 8px; border-radius: 6px; color: inherit; }
+a.row + a.row { border-top: 1px solid var(--border); }
+a.row:hover { background: var(--panel); text-decoration: none; }
+.row .name { font-weight: 600; }
+.row .login { color: var(--faint); }
+.row .stats { display: grid; grid-template-columns: repeat(2, minmax(150px, max-content)); column-gap: 24px; }
+.row .stats .headline { grid-column: 1 / -1; }
+.num { font-variant-numeric: tabular-nums; font-weight: 600; display: inline-block; min-width: 3ch; text-align: right; }
+@media (max-width: 760px) { a.row { grid-template-columns: 1fr; } }
+
+/* Calendars. */
+.calendar { display: flex; gap: 3px; overflow-x: auto; padding-top: 16px; position: relative; }
+.calendar .week { display: flex; flex-direction: column; gap: 3px; position: relative; }
+.calendar .month { position: absolute; top: -16px; left: 0; font-size: 11px; color: var(--muted); white-space: nowrap; }
+.calendar .day { width: 12px; height: 12px; border-radius: 2px; }
+.calendar.mini { gap: 2px; padding-top: 0; }
+.calendar.mini .week { gap: 2px; }
+.calendar.mini .day { width: 8px; height: 8px; border-radius: 1px; }
+.l0 { background: var(--l0); } .l1 { background: var(--l1); } .l2 { background: var(--l2); }
+.l3 { background: var(--l3); } .l4 { background: var(--l4); }
+.legend { display: flex; gap: 3px; align-items: center; justify-content: flex-end; margin-top: 8px;
+  font-size: 11px; color: var(--muted); }
+.legend .day { width: 12px; height: 12px; border-radius: 2px; }
+
+/* Details. */
+.profile { display: flex; gap: 16px; align-items: center; margin-bottom: 16px; }
+.avatar { width: 88px; height: 88px; border-radius: 50%; border: 1px solid var(--border); flex: none; }
+.avatar.initials { display: flex; align-items: center; justify-content: center; font-size: 36px;
+  font-weight: 600; background: var(--panel); color: var(--muted); }
+.profile h1 { margin: 0; font-size: 24px; }
+.summary { display: flex; gap: 32px; flex-wrap: wrap; }
+.summary .stat .value { font-size: 24px; font-weight: 600; font-variant-numeric: tabular-nums; }
+.summary .stat .label { color: var(--muted); }
+.charts { display: grid; grid-template-columns: minmax(0, 3fr) minmax(0, 2fr); gap: 16px; }
+@media (max-width: 860px) { .charts { grid-template-columns: 1fr; } }
+.repos { list-style: none; margin: 0; padding: 0; }
+.repos li { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 2px 8px; margin-bottom: 8px; }
+.repos .bar { grid-column: 1 / -1; height: 6px; border-radius: 3px; background: var(--l2); }
+.events { width: 100%; border-collapse: collapse; }
+.events td { padding: 4px 8px; border-top: 1px solid var(--border); vertical-align: top; }
+.events td.date { color: var(--faint); white-space: nowrap; font-variant-numeric: tabular-nums; }
+.events td.where { color: var(--faint); text-align: right; }
+.badge { display: inline-block; font-size: 12px; padding: 0 6px; border-radius: 10px; border: 1px solid currentColor; }
+.events .merged { color: var(--purple); }
+</style>
+</head>
+<body>
+{{end}}
+
+{{define "top"}}<header class="top"><a class="brand" href="/">gh-contrib</a><span class="host">{{.}}</span></header>{{end}}
+
+{{define "window"}}
+<form class="window panel" method="get">
+  <label for="from">From</label><input id="from" name="from" value="{{.From}}" placeholder="{{date .Window.From}}">
+  <label for="to">To</label><input id="to" name="to" value="{{.To}}" placeholder="{{date .Window.To}}">
+  <button type="submit">Show</button>
+  <span class="faint">a day, a month (2026-05) or a year</span>
+</form>
+{{end}}
+
+{{define "calendar"}}
+<div class="calendar{{if .Mini}} mini{{end}}">
+  {{- range .Weeks}}
+  <div class="week">
+    {{- if and .Month (not $.Mini)}}<span class="month">{{.Month}}</span>{{end}}
+    {{- range .Days}}<div class="day l{{.Level}}" title="{{.Title}}"></div>{{end}}
+  </div>
+  {{- end}}
+</div>
+{{end}}

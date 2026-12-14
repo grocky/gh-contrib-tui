@@ -10,6 +10,7 @@
     <h1>{{.DisplayName}}</h1>
     <a href="https://{{$.Host}}/{{.Login}}">@{{.Login}}</a>
     <span class="faint"> · fetched {{ago $.FetchedAt}}</span>
+    · <a href="/people/{{.Login}}?{{with $.From}}from={{.}}&amp;{{end}}{{with $.To}}to={{.}}&amp;{{end}}refresh=1">refresh</a>
   </div>
 </div>
 {{else}}

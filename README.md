@@ -203,14 +203,22 @@ opens your default browser on them once the server is ready. The details page
 also shows the person's profile picture. Press `ctrl+c` in the terminal to stop
 the server.
 
-The pages are read-only for now: add or remove people from the terminal
-dashboard, and the browser picks up the change on the next reload. Both front
-ends share the team file and the report cache, so whichever ran last leaves the
-other with warm numbers. Dates go in the `From` and `To` fields at the top of
-each page, written the same way as in the terminal.
+Add someone with the field above the team. It suggests from the user
+directory the terminal app collects (`ctrl+u` there refreshes it), and takes
+any login, as the terminal does. `×` on a row removes that person. **Refresh
+all** refetches everyone past the cache, and **refresh** on a details page does
+the same for one person. Rows fetch on their own after the page loads, and a
+fetch carries on even if you click away, so its result is cached for the next
+page.
+
+Both front ends share the team file, the report cache and the directory, so a
+change in one shows up in the other, and whichever ran last leaves the other
+with warm numbers. Dates go in the `From` and `To` fields at the top of each
+page, written the same way as in the terminal.
 
 The server listens on `127.0.0.1` only, on a port chosen at launch, and answers
-only requests addressed to that host and port. If no browser opens, the
+only requests addressed to that host and port. Changes to the team are accepted
+only from its own pages, never from a form on another site. If no browser opens, the
 address is printed in the terminal.
 
 ### Dates

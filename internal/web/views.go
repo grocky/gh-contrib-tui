@@ -21,6 +21,15 @@ type dashboardPage struct {
 	Window   contrib.Range
 	Rows     []rowView
 	Error    string
+
+	// Query carries the page's dates on to its forms' redirects and links.
+	Query string
+
+	// Already names someone an add found on the team already.
+	Already string
+
+	// People is the directory the add field suggests from.
+	People []contrib.Person
 }
 
 type detailsPage struct {
@@ -46,6 +55,10 @@ type rowView struct {
 	Loading bool
 	Stale   bool
 	Err     string
+
+	// Refresh asks for a refetch whatever the age of the data, which is what
+	// the dashboard's refresh button is for.
+	Refresh bool
 }
 
 // Href opens the member's details over the dashboard's window.
@@ -54,7 +67,7 @@ func (r rowView) Href() string { return "/people/" + r.Person.Login + r.Query }
 // RefreshURL is where the row fetches a current copy of itself, or empty when
 // what it has is current.
 func (r rowView) RefreshURL() string {
-	if !r.Loading && !r.Stale {
+	if !r.Loading && !r.Stale && !r.Refresh {
 		return ""
 	}
 	return "/people/" + r.Person.Login + "/row" + r.Query
@@ -79,7 +92,7 @@ func (r rowView) Status() string {
 		return "failed: " + r.Err
 	case r.Loading:
 		return "loading…"
-	case r.Stale:
+	case r.Stale || r.Refresh:
 		return ago(r.FetchedAt) + " · refreshing"
 	default:
 		return ago(r.FetchedAt)

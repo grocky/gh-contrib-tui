@@ -3,10 +3,20 @@
 <main>
 {{template "window" .}}
 {{if .Error}}<div class="banner danger">{{.Error}}</div>{{end}}
+{{if .Already}}<div class="banner warning">{{.Already}} is already on your team</div>{{end}}
 {{if not .Error}}
 <section class="panel">
-  <h2>Team<span class="count">{{len .Rows}} people</span></h2>
-  {{if not .Rows}}<p class="faint">Nobody on your team yet. Add people from the terminal UI (press a on the dashboard).</p>{{end}}
+  <div class="panel-head">
+    <h2>Team<span class="count">{{len .Rows}} people</span></h2>
+    <a class="button" href="/?{{with .From}}from={{.}}&amp;{{end}}{{with .To}}to={{.}}&amp;{{end}}refresh=1">Refresh all</a>
+  </div>
+  <form class="add" method="post" action="/team">
+    <input type="hidden" name="from" value="{{.From}}"><input type="hidden" name="to" value="{{.To}}">
+    <input name="login" list="people" placeholder="login or name" autocomplete="off" aria-label="GitHub login to add">
+    <button type="submit">Add to team</button>
+    <datalist id="people">{{range .People}}<option value="{{.Login}}">{{.DisplayName}}</option>{{end}}</datalist>
+  </form>
+  {{if not .Rows}}<p class="faint">Nobody on your team yet. Add someone above.</p>{{end}}
   <div class="rows" id="rows">
     {{range .Rows}}{{template "row" .}}{{end}}
   </div>
@@ -14,6 +24,13 @@
 {{end}}
 </main>
 <script>
+// A refresh happens once: drop it from the address so reloading the page reads
+// the cache it just filled rather than refetching everyone again.
+if (location.search.includes("refresh=")) {
+  const url = new URL(location.href);
+  url.searchParams.delete("refresh");
+  history.replaceState(null, "", url);
+}
 // Rows without a current report fetch one on their own, so a slow fetch holds
 // up one row rather than the page, then the list re-ranks busiest first.
 (function () {
@@ -46,14 +63,14 @@
 {{end}}
 
 {{define "row"}}
-<a class="row" href="{{.Href}}" data-name="{{.DisplayName}}"
+<div class="row" data-name="{{.DisplayName}}"
   {{- with .Report}} data-total="{{.Collection.Calendar.Total}}"{{end}}
   {{- with .RefreshURL}} data-refresh="{{.}}"{{end}}>
-  <div>
+  <a class="who" href="{{.Href}}">
     <div class="name">{{.DisplayName}}</div>
     <div class="login">@{{.Person.Login}}</div>
     <div class="status {{.StatusClass}}">{{.Status}}</div>
-  </div>
+  </a>
   {{with .Report}}{{with .Collection}}
   <div class="stats">
     <div class="headline"><span class="total">{{.Calendar.Total}}</span> <span class="muted">contributions</span></div>
@@ -66,5 +83,9 @@
   {{end}}{{else}}
   <div class="stats faint">no data yet</div><div></div>
   {{end}}
-</a>
+  <form class="remove" method="post" action="/team/{{.Person.Login}}/remove{{.Query}}"
+    onsubmit="return confirm('Remove @{{.Person.Login}} from your team?')">
+    <button type="submit" title="Remove from team" aria-label="Remove @{{.Person.Login}} from your team">×</button>
+  </form>
+</div>
 {{end}}

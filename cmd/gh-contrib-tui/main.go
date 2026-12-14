@@ -90,7 +90,7 @@ func runWeb(ctx context.Context, user string, stdout, stderr io.Writer) error {
 	client := ghapi.New(ghapi.WithLogger(logf))
 	host := client.Config().Host
 
-	server := web.NewServer(client, teamconfig.Open(host), reportcache.Open(host), host, logf)
+	server := web.NewServer(client, teamconfig.Open(host), reportcache.Open(host), directorycache.Open(host), host, logf)
 	return web.ListenAndServe(ctx, webAddr, server.Handler(), func(base string) {
 		page := base
 		if user = strings.TrimSpace(user); user != "" {

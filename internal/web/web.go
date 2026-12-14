@@ -32,6 +32,10 @@ const (
 	detailsMonths = 3
 )
 
+// fetchTimeout bounds one report fetch. Fetches outlive the request that
+// started them (see fetch), so this is what stops one from running forever.
+const fetchTimeout = 2 * time.Minute
+
 // ContributionService is the GitHub-facing behavior the pages depend on.
 // ghapi.Client satisfies it.
 type ContributionService interface {
@@ -51,6 +55,12 @@ type ReportCache interface {
 	Store(login string, window contrib.Range, report *contrib.Report) error
 }
 
+// DirectoryCache serves the user directory the TUI collects, which is what
+// the add field suggests from. directorycache.Cache satisfies it.
+type DirectoryCache interface {
+	Load() ([]contrib.Person, bool)
+}
+
 //go:embed templates/*.html
 var templateFS embed.FS
 
@@ -59,6 +69,7 @@ type Server struct {
 	svc     ContributionService
 	teams   TeamStore
 	reports ReportCache
+	people  DirectoryCache
 	host    string
 	logf    logging.Logf
 	pages   *template.Template
@@ -66,14 +77,19 @@ type Server struct {
 	// cacheMu serializes the report cache: it is a read-modify-write of one
 	// file, and the dashboard's rows all refresh at once.
 	cacheMu sync.Mutex
+
+	// teamMu serializes changes to the roster for the same reason.
+	teamMu sync.Mutex
 }
 
-// NewServer builds a Server for one GitHub host.
-func NewServer(svc ContributionService, teams TeamStore, reports ReportCache, host string, logf logging.Logf) *Server {
+// NewServer builds a Server for one GitHub host. The report cache and the
+// directory may be nil.
+func NewServer(svc ContributionService, teams TeamStore, reports ReportCache, people DirectoryCache, host string, logf logging.Logf) *Server {
 	return &Server{
 		svc:     svc,
 		teams:   teams,
 		reports: reports,
+		people:  people,
 		host:    host,
 		logf:    logging.OrNop(logf),
 		pages:   template.Must(template.New("").Funcs(templateFuncs).ParseFS(templateFS, "templates/*.html")),
@@ -81,12 +97,18 @@ func NewServer(svc ContributionService, teams TeamStore, reports ReportCache, ho
 }
 
 // Handler routes the pages.
+//
+// Changes to the team are refused unless they come from this server's own
+// pages. The server sits on a loopback port any site can guess, and a form on
+// any page the user visits can be submitted to it.
 func (s *Server) Handler() http.Handler {
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /{$}", s.dashboard)
 	mux.HandleFunc("GET /people/{login}", s.details)
 	mux.HandleFunc("GET /people/{login}/row", s.row)
-	return mux
+	mux.HandleFunc("POST /team", s.addMember)
+	mux.HandleFunc("POST /team/{login}/remove", s.removeMember)
+	return http.NewCrossOriginProtection().Handler(mux)
 }
 
 // RequireHost refuses requests addressed to any host but the given ones. The
@@ -103,13 +125,13 @@ func RequireHost(next http.Handler, hosts ...string) http.Handler {
 	})
 }
 
-// windowFrom resolves the page's from/to parameters, falling back to the
-// page's own default when neither is given. The query it returns carries the
-// typed dates on to the links the page renders, so every page reached from it
-// covers the same range.
+// windowFrom resolves the request's from/to parameters, from the URL or a
+// submitted form, falling back to the page's own default when neither is
+// given. The query it returns carries the typed dates on to the links the page
+// renders, so every page reached from it covers the same range.
 func windowFrom(r *http.Request, fallback contrib.Range) (contrib.Range, string, error) {
-	from := strings.TrimSpace(r.URL.Query().Get("from"))
-	to := strings.TrimSpace(r.URL.Query().Get("to"))
+	from := strings.TrimSpace(r.FormValue("from"))
+	to := strings.TrimSpace(r.FormValue("to"))
 	if from == "" && to == "" {
 		return fallback, "", nil
 	}
@@ -128,7 +150,14 @@ func windowFrom(r *http.Request, fallback contrib.Range) (contrib.Range, string,
 }
 
 func (s *Server) dashboard(w http.ResponseWriter, r *http.Request) {
-	page := dashboardPage{Host: s.host, From: r.URL.Query().Get("from"), To: r.URL.Query().Get("to")}
+	page := dashboardPage{
+		Host:    s.host,
+		From:    r.URL.Query().Get("from"),
+		To:      r.URL.Query().Get("to"),
+		Already: r.URL.Query().Get("already"),
+		People:  s.directory(),
+	}
+	refresh := r.URL.Query().Has("refresh")
 
 	window, query, err := windowFrom(r, contrib.TrailingDays(dashboardDays))
 	if err != nil {
@@ -136,7 +165,7 @@ func (s *Server) dashboard(w http.ResponseWriter, r *http.Request) {
 		s.render(w, http.StatusBadRequest, "dashboard", page)
 		return
 	}
-	page.Window = window
+	page.Window, page.Query = window, query
 
 	team, err := s.loadTeam(r.Context())
 	if err != nil {
@@ -147,7 +176,7 @@ func (s *Server) dashboard(w http.ResponseWriter, r *http.Request) {
 
 	rows := make([]rowView, 0, len(team.Members))
 	for _, person := range team.Members {
-		row := rowView{Person: person, Query: query, Loading: true}
+		row := rowView{Person: person, Query: query, Loading: true, Refresh: refresh}
 		if entry, ok := s.cached(person.Login, window); ok {
 			row.Report, row.FetchedAt, row.Loading = entry.Report, entry.FetchedAt, false
 			row.Stale = !entry.Fresh
@@ -180,6 +209,83 @@ func (s *Server) loadTeam(ctx context.Context) (teamconfig.Team, error) {
 		s.logf("[yellow]saving the seeded team: %v[-]", err)
 	}
 	return team, nil
+}
+
+// addMember puts someone on the team. Like the terminal's add field it takes
+// any login, picking up a display name from the directory when it knows the
+// account; a login that does not exist shows up as a row that failed to load,
+// and can be removed again.
+func (s *Server) addMember(w http.ResponseWriter, r *http.Request) {
+	_, query, err := windowFrom(r, contrib.TrailingDays(dashboardDays))
+	if err != nil {
+		query = ""
+	}
+	login := strings.TrimSpace(r.FormValue("login"))
+	if login == "" {
+		http.Redirect(w, r, "/"+query, http.StatusSeeOther)
+		return
+	}
+
+	s.teamMu.Lock()
+	defer s.teamMu.Unlock()
+	team, err := s.loadTeam(r.Context())
+	if err != nil {
+		http.Error(w, err.Error(), http.StatusInternalServerError)
+		return
+	}
+	if team.Has(login) {
+		q, _ := url.ParseQuery(strings.TrimPrefix(query, "?"))
+		q.Set("already", login)
+		http.Redirect(w, r, "/?"+q.Encode(), http.StatusSeeOther)
+		return
+	}
+
+	person := contrib.Person{Login: login, Active: true}
+	for _, known := range s.directory() {
+		if strings.EqualFold(known.Login, login) {
+			person = known
+			break
+		}
+	}
+	if err := s.teams.Save(team.Add(person)); err != nil {
+		http.Error(w, "saving the team: "+err.Error(), http.StatusInternalServerError)
+		return
+	}
+	s.logf("[green]added %s to your team[-]", person.Login)
+	http.Redirect(w, r, "/"+query, http.StatusSeeOther)
+}
+
+// removeMember takes someone off the team.
+func (s *Server) removeMember(w http.ResponseWriter, r *http.Request) {
+	_, query, err := windowFrom(r, contrib.TrailingDays(dashboardDays))
+	if err != nil {
+		query = ""
+	}
+	login := r.PathValue("login")
+
+	s.teamMu.Lock()
+	defer s.teamMu.Unlock()
+	team, err := s.loadTeam(r.Context())
+	if err != nil {
+		http.Error(w, err.Error(), http.StatusInternalServerError)
+		return
+	}
+	if err := s.teams.Save(team.Remove(login)); err != nil {
+		http.Error(w, "saving the team: "+err.Error(), http.StatusInternalServerError)
+		return
+	}
+	s.logf("[yellow]removed %s from your team[-]", login)
+	http.Redirect(w, r, "/"+query, http.StatusSeeOther)
+}
+
+// directory is everyone the add field can suggest, or nothing when the TUI
+// has not collected a directory yet.
+func (s *Server) directory() []contrib.Person {
+	if s.people == nil {
+		return nil
+	}
+	people, _ := s.people.Load()
+	return people
 }
 
 // row fetches one member's report and renders their dashboard row. The
@@ -222,7 +328,7 @@ func (s *Server) details(w http.ResponseWriter, r *http.Request) {
 	page.Window = window
 
 	entry, cached := s.cached(login, window)
-	if cached && entry.Fresh {
+	if cached && entry.Fresh && !r.URL.Query().Has("refresh") {
 		page.Report, page.FetchedAt = entry.Report, entry.FetchedAt
 		s.render(w, http.StatusOK, "details", page)
 		return
@@ -248,7 +354,16 @@ func (s *Server) details(w http.ResponseWriter, r *http.Request) {
 }
 
 // fetch asks GitHub for a report and caches the answer.
+//
+// The fetch is detached from the request's cancellation. A browser drops its
+// in-flight requests whenever the page navigates, which on the dashboard is
+// every click into someone's details while rows are still loading; abandoning
+// those fetches would throw away seconds of GitHub queries whose result is
+// exactly what the next page load wants from the cache.
 func (s *Server) fetch(ctx context.Context, login string, window contrib.Range) (*contrib.Report, error) {
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), fetchTimeout)
+	defer cancel()
+
 	report, err := s.svc.FetchContributions(ctx, login, window)
 	if err != nil {
 		s.logf("[red]fetching %s failed: %v[-]", login, err)

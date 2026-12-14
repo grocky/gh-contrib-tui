@@ -48,17 +48,28 @@ form.window button { font: inherit; padding: 4px 12px; border-radius: 6px; borde
 .issue { color: var(--warning); } .reviewed, .review { color: var(--purple); }
 
 /* Dashboard rows. */
+.panel-head { display: flex; justify-content: space-between; align-items: baseline; }
+.button, form.add button, form.remove button { font: inherit; padding: 4px 12px; border-radius: 6px;
+  border: 1px solid var(--border); background: var(--panel); color: var(--text); cursor: pointer; }
+.button:hover { text-decoration: none; border-color: var(--accent); }
+form.add { display: flex; gap: 8px; margin: 4px 0 12px; }
+form.add input[name=login] { flex: 0 1 260px; background: var(--bg); color: var(--text);
+  border: 1px solid var(--border); border-radius: 6px; padding: 4px 8px; font: inherit; }
 .rows { display: flex; flex-direction: column; }
-a.row { display: grid; grid-template-columns: 220px 1fr auto; gap: 16px; align-items: start;
-  padding: 10px 8px; border-radius: 6px; color: inherit; }
-a.row + a.row { border-top: 1px solid var(--border); }
-a.row:hover { background: var(--panel); text-decoration: none; }
+.row { display: grid; grid-template-columns: 220px 1fr auto auto; gap: 16px; align-items: start;
+  padding: 10px 8px; border-radius: 6px; }
+.row + .row { border-top: 1px solid var(--border); }
+.row:hover { background: var(--panel); }
+.row a.who { color: inherit; }
+.row a.who:hover .name { color: var(--accent); }
+form.remove button { padding: 0 8px; color: var(--faint); background: transparent; border-color: transparent; }
+form.remove button:hover { color: var(--danger); border-color: var(--danger); }
 .row .name { font-weight: 600; }
 .row .login { color: var(--faint); }
 .row .stats { display: grid; grid-template-columns: repeat(2, minmax(150px, max-content)); column-gap: 24px; }
 .row .stats .headline { grid-column: 1 / -1; }
 .num { font-variant-numeric: tabular-nums; font-weight: 600; display: inline-block; min-width: 3ch; text-align: right; }
-@media (max-width: 760px) { a.row { grid-template-columns: 1fr; } }
+@media (max-width: 760px) { .row { grid-template-columns: 1fr auto; } }
 
 /* Calendars. */
 .calendar { display: flex; gap: 3px; overflow-x: auto; padding-top: 16px; position: relative; }

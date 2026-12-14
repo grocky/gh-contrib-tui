@@ -6,6 +6,8 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -28,11 +30,14 @@ type fakeService struct {
 	windows []contrib.Range
 }
 
-func (f *fakeService) FetchContributions(_ context.Context, login string, window contrib.Range) (*contrib.Report, error) {
+func (f *fakeService) FetchContributions(ctx context.Context, login string, window contrib.Range) (*contrib.Report, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.fetched = append(f.fetched, login)
 	f.windows = append(f.windows, window)
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
 	if err := f.errs[login]; err != nil {
 		return nil, err
 	}
@@ -54,6 +59,10 @@ func (f *fakeService) fetchCount() int {
 	defer f.mu.Unlock()
 	return len(f.fetched)
 }
+
+type fakeDirectory struct{ people []contrib.Person }
+
+func (f fakeDirectory) Load() ([]contrib.Person, bool) { return f.people, len(f.people) > 0 }
 
 type fakeTeams struct {
 	team  teamconfig.Team
@@ -139,6 +148,7 @@ type fixture struct {
 	svc     *fakeService
 	teams   *fakeTeams
 	cache   *fakeCache
+	dir     fakeDirectory
 	handler http.Handler
 }
 
@@ -154,8 +164,12 @@ func newFixture(t *testing.T) *fixture {
 			{Login: "mona", Name: "Mona Lisa"},
 		}}},
 		cache: &fakeCache{},
+		dir: fakeDirectory{people: []contrib.Person{
+			{Login: "octo", Name: "Octo Cat", Active: true},
+			{Login: "mona", Name: "Mona Lisa", Active: true},
+		}},
 	}
-	f.handler = web.NewServer(f.svc, f.teams, f.cache, "github.example.com", nil).Handler()
+	f.handler = web.NewServer(f.svc, f.teams, f.cache, f.dir, "github.example.com", nil).Handler()
 	return f
 }
 
@@ -169,10 +183,36 @@ func (f *fixture) cacheFresh(r *contrib.Report) {
 func (f *fixture) get(t *testing.T, target string) (int, string) {
 	t.Helper()
 	req := httptest.NewRequestWithContext(t.Context(), http.MethodGet, target, nil)
+	return f.serve(req)
+}
+
+// post submits a form as the dashboard page itself would: same origin.
+func (f *fixture) post(t *testing.T, target string, form url.Values) *httptest.ResponseRecorder {
+	t.Helper()
+	req := httptest.NewRequestWithContext(t.Context(), http.MethodPost, target, strings.NewReader(form.Encode()))
+	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	req.Header.Set("Sec-Fetch-Site", "same-origin")
+	rec := httptest.NewRecorder()
+	f.handler.ServeHTTP(rec, req)
+	return rec
+}
+
+func (f *fixture) serve(req *http.Request) (int, string) {
 	rec := httptest.NewRecorder()
 	f.handler.ServeHTTP(rec, req)
 	body, _ := io.ReadAll(rec.Body)
 	return rec.Code, string(body)
+}
+
+func savedLogins(f *fixture) []string {
+	if f.teams.saved == nil {
+		return nil
+	}
+	var logins []string
+	for _, m := range f.teams.saved.Members {
+		logins = append(logins, m.Login)
+	}
+	return logins
 }
 
 func mustContain(t *testing.T, body string, wants ...string) {
@@ -433,5 +473,143 @@ func TestRequireHost(t *testing.T) {
 				t.Errorf("RequireHost(%q) = %d, want %d", tc.host, rec.Code, tc.want)
 			}
 		})
+	}
+}
+
+// A browser drops in-flight requests when the page navigates away, which is
+// what clicking into someone's details does while other rows are still
+// loading. The fetch is worth finishing anyway: it is the cache the next page
+// load paints from.
+func TestRow_FinishesTheFetchWhenTheBrowserGoesAway(t *testing.T) {
+	t.Parallel()
+	f := newFixture(t)
+
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+	req := httptest.NewRequestWithContext(ctx, http.MethodGet, "/people/mona/row", nil)
+	f.serve(req)
+
+	if len(f.cache.stored) != 1 || f.cache.stored[0] != "mona" {
+		t.Errorf("stored = %v, want mona cached despite the client leaving", f.cache.stored)
+	}
+}
+
+func TestAddMember_SavesThemWithTheirDirectoryName(t *testing.T) {
+	t.Parallel()
+	f := newFixture(t)
+
+	rec := f.post(t, "/team", url.Values{"login": {" octo "}, "from": {"2026-05"}, "to": {""}})
+	if rec.Code != http.StatusSeeOther {
+		t.Fatalf("POST /team = %d, want 303", rec.Code)
+	}
+	if loc := rec.Header().Get("Location"); loc != "/?from=2026-05" {
+		t.Errorf("redirect = %q, want back to the dashboard over the same window", loc)
+	}
+	if got, want := savedLogins(f), []string{"hubot", "mona", "octo"}; !slices.Equal(got, want) {
+		t.Fatalf("saved = %v, want %v", got, want)
+	}
+	if got := f.teams.saved.Members[2]; got.Name != "Octo Cat" || !got.Active {
+		t.Errorf("added = %+v, want the directory's name and active flag", got)
+	}
+}
+
+func TestAddMember_AcceptsALoginTheDirectoryHasNotSeen(t *testing.T) {
+	t.Parallel()
+	f := newFixture(t)
+
+	f.post(t, "/team", url.Values{"login": {"stranger"}})
+	if got, want := savedLogins(f), []string{"hubot", "mona", "stranger"}; !slices.Equal(got, want) {
+		t.Fatalf("saved = %v, want %v", got, want)
+	}
+}
+
+func TestAddMember_SaysSoWhenTheyAreAlreadyOnTheTeam(t *testing.T) {
+	t.Parallel()
+	f := newFixture(t)
+
+	rec := f.post(t, "/team", url.Values{"login": {"MONA"}})
+	if f.teams.saved != nil {
+		t.Errorf("saved %v for someone already on the team", savedLogins(f))
+	}
+	loc := rec.Header().Get("Location")
+	if loc != "/?already=MONA" {
+		t.Fatalf("redirect = %q, want a notice", loc)
+	}
+	_, body := f.get(t, loc)
+	mustContain(t, body, "MONA is already on your team")
+}
+
+func TestAddMember_IgnoresAnEmptyLogin(t *testing.T) {
+	t.Parallel()
+	f := newFixture(t)
+
+	rec := f.post(t, "/team", url.Values{"login": {"  "}})
+	if rec.Code != http.StatusSeeOther || f.teams.saved != nil {
+		t.Errorf("POST /team with no login = %d, saved %v; want a redirect and no change", rec.Code, savedLogins(f))
+	}
+}
+
+func TestRemoveMember(t *testing.T) {
+	t.Parallel()
+	f := newFixture(t)
+
+	rec := f.post(t, "/team/hubot/remove", url.Values{"to": {"2026-07"}, "from": {"2026-05"}})
+	if rec.Code != http.StatusSeeOther {
+		t.Fatalf("POST remove = %d, want 303", rec.Code)
+	}
+	if loc := rec.Header().Get("Location"); loc != "/?from=2026-05&to=2026-07" {
+		t.Errorf("redirect = %q", loc)
+	}
+	if got, want := savedLogins(f), []string{"mona"}; !slices.Equal(got, want) {
+		t.Errorf("saved = %v, want %v", got, want)
+	}
+}
+
+// The server is on a guessable loopback port, and any page the user visits
+// can submit a form to it. Only the app's own pages may change the team.
+func TestTeamChanges_RefuseCrossSiteRequests(t *testing.T) {
+	t.Parallel()
+	f := newFixture(t)
+
+	req := httptest.NewRequestWithContext(t.Context(), http.MethodPost, "/team/mona/remove", nil)
+	req.Header.Set("Sec-Fetch-Site", "cross-site")
+	code, _ := f.serve(req)
+	if code != http.StatusForbidden {
+		t.Errorf("cross-site POST = %d, want 403", code)
+	}
+	if f.teams.saved != nil {
+		t.Errorf("a cross-site request changed the team: %v", savedLogins(f))
+	}
+}
+
+func TestDashboard_OffersTheDirectoryForAdding(t *testing.T) {
+	t.Parallel()
+	f := newFixture(t)
+
+	_, body := f.get(t, "/")
+	mustContain(t, body, `<form class="add" method="post" action="/team">`, `<option value="octo">Octo Cat</option>`)
+}
+
+func TestDashboard_RefreshRefetchesEvenFreshRows(t *testing.T) {
+	t.Parallel()
+	f := newFixture(t)
+	f.cacheFresh(busyReport())
+	f.cacheFresh(quietReport())
+
+	_, body := f.get(t, "/?refresh=1&from=2026-05")
+	mustContain(t, body, `data-refresh="/people/mona/row?from=2026-05"`, `data-refresh="/people/hubot/row?from=2026-05"`)
+	if strings.Contains(body, "refresh=1&amp;") || strings.Contains(body, "?refresh=1\"") {
+		t.Errorf("links should not carry the refresh on to the pages they open")
+	}
+}
+
+func TestDetails_RefreshRefetchesAFreshReport(t *testing.T) {
+	t.Parallel()
+	f := newFixture(t)
+	f.cacheFresh(busyReport())
+
+	f.get(t, "/people/mona?refresh=1")
+	if n := f.svc.fetchCount(); n != 1 {
+		t.Errorf("fetched %d times, want a refetch past the fresh cache", n)
 	}
 }

@@ -28,6 +28,12 @@ type Report struct {
 	// Warnings records sources that could not be read, so a partial report is
 	// never mistaken for a complete one.
 	Warnings []string
+
+	// Incomplete marks a report missing something only temporarily -- a source
+	// GitHub was rate limiting -- which a later fetch would fill in. Such a
+	// report is shown but never cached, so it cannot stand in for a complete
+	// one. A source that is unavailable for good warns without setting it.
+	Incomplete bool
 }
 
 // DisplayName is the user's real name, falling back to their login.

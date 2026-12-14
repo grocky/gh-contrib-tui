@@ -20,7 +20,7 @@ var ErrRateLimited = errors.New("GitHub rate limit")
 const (
 	// maxRateLimitAttempts is how many times one request is sent before a
 	// rate limit is reported rather than waited out.
-	maxRateLimitAttempts = 4
+	maxRateLimitAttempts = 3
 
 	// maxRateLimitWait is the longest a single wait may be. A primary limit can
 	// take most of an hour to reset, and nobody watches a spinner that long.

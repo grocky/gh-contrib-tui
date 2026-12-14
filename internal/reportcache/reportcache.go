@@ -156,6 +156,10 @@ func (c *Cache) Load(login string, window contrib.Range) (Entry, bool) {
 
 // Store writes a report for a person over a window, replacing any previous one
 // and evicting the oldest entries once the cache is full.
+//
+// An incomplete report is not stored, and leaves any earlier one in place: it
+// is missing something a later fetch would fill in, and cached it would stand
+// in for the complete report until it expired.
 func (c *Cache) Store(login string, window contrib.Range, report *contrib.Report) error {
 	if c == nil {
 		return errors.New("nil report cache")
@@ -168,6 +172,9 @@ func (c *Cache) Store(login string, window contrib.Range, report *contrib.Report
 	}
 	if report == nil {
 		return errors.New("nil report")
+	}
+	if report.Incomplete {
+		return nil
 	}
 
 	// A cache that cannot be read is a cache that gets rebuilt: the entries are

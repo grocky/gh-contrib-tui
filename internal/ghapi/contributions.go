@@ -2,6 +2,7 @@ package ghapi
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"net/http"
 	"strings"
@@ -91,6 +92,7 @@ func (c *Client) FetchContributions(ctx context.Context, username string, window
 			// disabled, and the other three are still worth showing.
 			c.logf("[yellow]commit search failed: %v[-]", err)
 			report.Warnings = append(report.Warnings, fmt.Sprintf("commits unavailable: %v", err))
+			report.Incomplete = report.Incomplete || errors.Is(err, ErrRateLimited)
 		}
 
 		// Strictly after the commit search, so that when the same commit turns
@@ -110,6 +112,7 @@ func (c *Client) FetchContributions(ctx context.Context, username string, window
 			c.logf("[yellow]branch scan failed: %v[-]", err)
 			report.Warnings = append(report.Warnings,
 				fmt.Sprintf("commits on unmerged branches unavailable: %v", err))
+			report.Incomplete = report.Incomplete || errors.Is(err, ErrRateLimited)
 		}
 
 		report.Collection = contrib.NewCollection(events, window)

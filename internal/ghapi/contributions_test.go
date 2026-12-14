@@ -417,6 +417,35 @@ func TestFetchContributions_WarnsWhenCommitSearchFails(t *testing.T) {
 	}
 }
 
+// A source GitHub keeps rate limiting is a hole in the report that a later
+// fetch can fill, so the report says it is incomplete as well as what is
+// missing -- which is what keeps it out of the cache.
+func TestFetchContributions_MarksARateLimitedReportIncomplete(t *testing.T) {
+	sleeps := &sleepRecorder{}
+	client, _ := contributionsServerWith(t, func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(secondaryLimit.status)
+		io.WriteString(w, secondaryLimit.body)
+	}, withSleep(sleeps.sleep))
+
+	report, err := client.FetchContributions(t.Context(), "octocat", testWindow())
+	if err != nil {
+		t.Fatalf("FetchContributions: %v; want the other sources reported", err)
+	}
+	if !report.Incomplete {
+		t.Error("report not marked incomplete")
+	}
+	if len(report.Warnings) == 0 || !strings.Contains(report.Warnings[0], "rate limit") {
+		t.Errorf("warnings = %v, want one naming the rate limit", report.Warnings)
+	}
+	// Search failing for good -- disabled on the deployment -- is not
+	// temporary, and stays cacheable.
+	disabled, _ := contributionsServer(t, http.StatusServiceUnavailable)
+	report, _ = disabled.FetchContributions(t.Context(), "octocat", testWindow())
+	if report.Incomplete {
+		t.Error("a deployment without commit search marked incomplete")
+	}
+}
+
 // A fetch that is cancelled or runs out of time part way is not a report with
 // some sources missing: it is no report. Passing it off as one gets it cached,
 // and the person's commits vanish from every screen until the cache expires.

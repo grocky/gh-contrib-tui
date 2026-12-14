@@ -2,6 +2,7 @@ package ghapi
 
 import (
 	"context"
+	"errors"
 	"fmt"
 
 	"github.com/shurcooL/githubv4"
@@ -80,6 +81,10 @@ func (c *Client) searchBranchCommits(ctx context.Context, gql *githubv4.Client, 
 	var events []contrib.Event
 	for _, repo := range repos {
 		found, err := c.branchCommits(ctx, gql, repo, authorID, window)
+		if errors.Is(err, ErrRateLimited) {
+			// Every repository after this one would wait out the same limit.
+			return nil, fmt.Errorf("scanning %s: %w", repo, err)
+		}
 		if err != nil {
 			c.logf("[yellow]branch scan skipped %s: %v[-]", repo, err)
 			continue

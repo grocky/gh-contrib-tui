@@ -262,3 +262,32 @@ func TestOpen_HonorsXDGCacheHome(t *testing.T) {
 		t.Errorf("Open(%q).Path() = %q, want %q", "github.com", got, want)
 	}
 }
+
+// An incomplete report lost a source to something temporary. Cached, it would
+// stand in for the real one until it expired; dropped, the next look fetches
+// again. Whatever complete report was there already is kept.
+func TestStore_KeepsIncompleteReportsOut(t *testing.T) {
+	c := &clock{now: time.Date(2026, 8, 4, 12, 0, 0, 0, time.UTC)}
+	cache := newCache(t, c)
+
+	complete := report("octocat", 12)
+	if err := cache.Store("octocat", july, complete); err != nil {
+		t.Fatalf("store: %v", err)
+	}
+	partial := report("octocat", 0)
+	partial.Incomplete = true
+	if err := cache.Store("octocat", july, partial); err != nil {
+		t.Fatalf("store incomplete: %v", err)
+	}
+	if err := cache.Store("octocat", august, partial); err != nil {
+		t.Fatalf("store incomplete: %v", err)
+	}
+
+	got, ok := cache.Load("octocat", july)
+	if !ok || got.Report.Collection.TotalCommits != 12 {
+		t.Errorf("july = %+v, %v; want the complete report kept", got.Report, ok)
+	}
+	if _, ok := cache.Load("octocat", august); ok {
+		t.Error("an incomplete report was cached")
+	}
+}

@@ -132,18 +132,27 @@ func (r *recorder) graphqlQueries() []string {
 // commitStatus of 0 serves commitPayload; anything else fails that one call.
 func contributionsServer(t *testing.T, commitStatus int) (*Client, *recorder) {
 	t.Helper()
+	return contributionsServerWith(t, func(w http.ResponseWriter, _ *http.Request) {
+		if commitStatus != 0 {
+			w.WriteHeader(commitStatus)
+			io.WriteString(w, `{"message":"Search is disabled"}`)
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		io.WriteString(w, commitPayload)
+	})
+}
+
+// contributionsServerWith is contributionsServer with the REST commit search
+// answered by commits.
+func contributionsServerWith(t *testing.T, commits http.HandlerFunc) (*Client, *recorder) {
+	t.Helper()
 	rec := &recorder{}
 
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if strings.HasSuffix(r.URL.Path, "/search/commits") {
 			rec.add("", r.URL.String())
-			if commitStatus != 0 {
-				w.WriteHeader(commitStatus)
-				io.WriteString(w, `{"message":"Search is disabled"}`)
-				return
-			}
-			w.Header().Set("Content-Type", "application/json")
-			io.WriteString(w, commitPayload)
+			commits(w, r)
 			return
 		}
 
@@ -402,6 +411,26 @@ func TestFetchContributions_WarnsWhenCommitSearchFails(t *testing.T) {
 	}
 	if len(report.Warnings) != 1 || !strings.Contains(report.Warnings[0], "commits unavailable") {
 		t.Fatalf("warnings = %v", report.Warnings)
+	}
+}
+
+// A fetch that is cancelled or runs out of time part way is not a report with
+// some sources missing: it is no report. Passing it off as one gets it cached,
+// and the person's commits vanish from every screen until the cache expires.
+func TestFetchContributions_FailsWhenCancelledPartWay(t *testing.T) {
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	client, _ := contributionsServerWith(t, func(_ http.ResponseWriter, r *http.Request) {
+		cancel()
+		<-r.Context().Done()
+	})
+
+	report, err := client.FetchContributions(ctx, "octocat", testWindow())
+	if !errors.Is(err, context.Canceled) {
+		t.Fatalf("FetchContributions cancelled during commit search = %+v, %v; want context.Canceled", report, err)
+	}
+	if report != nil {
+		t.Errorf("report = %+v, want none", report)
 	}
 }
 

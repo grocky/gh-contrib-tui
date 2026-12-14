@@ -67,6 +67,10 @@ func (c *Client) FetchContributions(ctx context.Context, username string, window
 		switch {
 		case err == nil:
 			events = append(events, commits...)
+		case ctx.Err() != nil:
+			// Cancelled or out of time: not a source the deployment lacks, so
+			// not something a partial report can stand in for.
+			return nil, fmt.Errorf("searching commits: %w", ctx.Err())
 		case isUnauthorized(err):
 			// Let withTokens move on to the next credential rather than
 			// reporting a commit-less history as if it were complete.
@@ -85,6 +89,8 @@ func (c *Client) FetchContributions(ctx context.Context, username string, window
 		switch {
 		case err == nil:
 			events = append(events, branched...)
+		case ctx.Err() != nil:
+			return nil, fmt.Errorf("scanning branches: %w", ctx.Err())
 		case isUnauthorized(err):
 			return nil, err
 		default:

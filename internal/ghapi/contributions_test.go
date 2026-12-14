@@ -145,7 +145,7 @@ func contributionsServer(t *testing.T, commitStatus int) (*Client, *recorder) {
 
 // contributionsServerWith is contributionsServer with the REST commit search
 // answered by commits.
-func contributionsServerWith(t *testing.T, commits http.HandlerFunc) (*Client, *recorder) {
+func contributionsServerWith(t *testing.T, commits http.HandlerFunc, opts ...Option) (*Client, *recorder) {
 	t.Helper()
 	rec := &recorder{}
 
@@ -184,14 +184,17 @@ func contributionsServerWith(t *testing.T, commits http.HandlerFunc) (*Client, *
 	}))
 	t.Cleanup(srv.Close)
 
-	client := New(
+	client := New(append([]Option{
 		WithConfig(config.Config{
 			Host:       "github.example.com",
 			GraphQLURL: srv.URL + "/api/graphql",
 			RestBase:   srv.URL + "/api/v3/",
 		}),
 		WithTokenResolver(staticTokens("test-token")),
-	)
+		// Pacing is tested on its own; everywhere else it would only slow
+		// the suite down.
+		withSearchInterval(0),
+	}, opts...)...)
 	return client, rec
 }
 

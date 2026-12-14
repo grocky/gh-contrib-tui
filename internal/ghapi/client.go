@@ -36,6 +36,9 @@ type Client struct {
 	// sleep and now are the clock rate-limit waits run on; tests replace them.
 	sleep func(context.Context, time.Duration) error
 	now   func() time.Time
+
+	// searches paces search requests across every fetch using this client.
+	searches *searchPacer
 }
 
 // Option customizes a Client.
@@ -66,10 +69,18 @@ func New(opts ...Option) *Client {
 		sleep:  sleepContext,
 		now:    time.Now,
 	}
+	c.searches = newSearchPacer(searchInterval,
+		func() time.Time { return c.now() },
+		func(ctx context.Context, d time.Duration) error { return c.sleep(ctx, d) })
 	for _, opt := range opts {
 		opt(c)
 	}
 	return c
+}
+
+// withSearchInterval overrides how far apart searches are held, for tests.
+func withSearchInterval(d time.Duration) Option {
+	return func(c *Client) { c.searches.interval = d }
 }
 
 // withSleep replaces how rate-limit waits wait, for tests.

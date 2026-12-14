@@ -28,7 +28,7 @@ jobs:
       # The notes are the version's CHANGELOG.md section, which `make release`
       # wrote; a tag without one fails here rather than publishing a bare release.
       - run: scripts/changelog notes "$GITHUB_REF_NAME" > "$RUNNER_TEMP/release-notes.md"
-      - uses: goreleaser/goreleaser-action@v6
+      - uses: goreleaser/goreleaser-action@v7
         with:
           distribution: goreleaser
           version: v2.20.2 # keep in step with GORELEASER_VERSION in the Makefile
@@ -65,6 +65,8 @@ jobs:
       - uses: actions/setup-go@v6
         with:
           go-version: stable
+          # Nothing is checked out here, so there is no go.sum to key a cache on.
+          cache: false
       # The first `go install ...@latest` after a tag would otherwise wait on the
       # proxy fetching it.
       - run: go list -m "github.com/grocky/gh-contrib-tui@${GITHUB_REF_NAME}"

@@ -61,9 +61,5 @@ checksum:
 
 release:
   footer: |
-    **Windows builds are untested.** They compile, but opening a browser and
-    copying to the clipboard have not been exercised on Windows yet. Reports are
-    welcome.
-
     Verify a download with `gh attestation verify <archive> --repo grocky/gh-contrib-tui`
     or against `checksums.txt`.

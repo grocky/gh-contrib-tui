@@ -94,8 +94,6 @@ Gatekeeper will refuse to open it until you clear the quarantine flag:
 xattr -d com.apple.quarantine ./gh-contrib-tui
 ```
 
-Windows archives are published but untested.
-
 `gh-contrib-tui --version` reports which build you have.
 
 From a checkout:

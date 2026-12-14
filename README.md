@@ -192,6 +192,27 @@ membership — suspended or departed people — are listed and marked, because a
 departed teammate is often exactly who you want to look up. See
 [docs/design/user-suggestions.md](docs/design/user-suggestions.md).
 
+### In the browser
+
+```sh
+gh-contrib-tui --web
+```
+
+serves the same dashboard and details as web pages on a local address and
+opens your default browser on them once the server is ready. The details page
+also shows the person's profile picture. Press `ctrl+c` in the terminal to stop
+the server.
+
+The pages are read-only for now: add or remove people from the terminal
+dashboard, and the browser picks up the change on the next reload. Both front
+ends share the team file and the report cache, so whichever ran last leaves the
+other with warm numbers. Dates go in the `From` and `To` fields at the top of
+each page, written the same way as in the terminal.
+
+The server listens on `127.0.0.1` only, on a port chosen at launch, and answers
+only requests addressed to that host and port. If no browser opens, the
+address is printed in the terminal.
+
 ### Dates
 
 The dashboard summarizes the trailing 30 days, details the trailing 3 months.
@@ -242,18 +263,19 @@ goes past the cache whatever its age.
 | --- | --- |
 | `GITHUB_TOKEN`, `GH_TOKEN` | API tokens, tried before the `gh` CLI |
 | `GITHUB_HOSTNAME`, `GH_HOST` | which GitHub to talk to |
-| `GH_USER` | open straight to this person's details, skipping the dashboard |
+| `GH_USER` | open straight to this person's details, skipping the dashboard (also with `--web`) |
 
 ## Layout of the source
 
 ```
-cmd/gh-contrib-tui   the binary: wires a client, the stores, and the UI
+cmd/gh-contrib-tui   the binary: wires a client, the stores, and a front end
 cmd/ansi2svg             turns a captured terminal frame into an SVG
 cmd/screenshots          renders the README's frames and converts them
 internal/contrib         the domain — reports, events, calendars, date ranges.
                          No GitHub client, no terminal.
 internal/ghapi           GitHub GraphQL and REST, and the credential fallback
 internal/ui              the bubbletea model, its two screens, and lipgloss
+internal/web             the same two screens as HTML pages, for --web
 internal/auth            token discovery
 internal/config          which GitHub deployment, and its endpoints
 internal/teamconfig      the team roster, in the config directory
@@ -261,12 +283,13 @@ internal/reportcache     contribution reports, in the cache directory
 internal/directorycache  the user directory, in the cache directory
 internal/platform        opening a browser and the clipboard, per OS
 internal/userdirs        the config and cache base dirs, XDG first
-internal/logging         the logger the pane reads from
+internal/logging         the logger the pane reads from, and its plain
+                         stderr counterpart for --web
 internal/ansisvg         the ANSI-to-SVG conversion behind both commands
 ```
 
-The domain package knows nothing about GitHub or the terminal, and the UI
-reaches GitHub only through an interface it defines itself, so both are testable
+The domain package knows nothing about GitHub or the terminal, and both front
+ends reach GitHub only through an interface each defines itself, so both are testable
 without a network.
 
 ## Development

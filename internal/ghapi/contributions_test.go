@@ -17,7 +17,8 @@ import (
 )
 
 const (
-	userPayload = `{"data":{"user":{"id":"U_octocat","login":"octocat","name":"Mona"}}}`
+	userPayload = `{"data":{"user":{"id":"U_octocat","login":"octocat","name":"Mona",
+		"avatarUrl":"https://avatars.example.com/u/1?v=4"}}}`
 
 	authoredPayload = `{"data":{"search":{
 		"pageInfo":{"hasNextPage":false,"endCursor":""},
@@ -202,6 +203,9 @@ func TestFetchContributions_AggregatesEverySource(t *testing.T) {
 
 	if report.Login != "octocat" || report.DisplayName() != "Mona" {
 		t.Fatalf("user = %+v", report)
+	}
+	if want := "https://avatars.example.com/u/1?v=4"; report.AvatarURL != want {
+		t.Errorf("AvatarURL = %q, want %q", report.AvatarURL, want)
 	}
 	cc := report.Collection
 	if cc.TotalCommits != 2 || cc.TotalIssues != 1 || cc.TotalPullRequests != 2 || cc.TotalReviews != 1 {

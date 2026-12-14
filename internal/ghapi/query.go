@@ -18,9 +18,10 @@ import (
 // does, so the two streams agree on whose work a commit is.
 type userQuery struct {
 	User struct {
-		ID    githubv4.ID
-		Login githubv4.String
-		Name  githubv4.String
+		ID        githubv4.ID
+		Login     githubv4.String
+		Name      githubv4.String
+		AvatarURL githubv4.URI
 	} `graphql:"user(login: $login)"`
 }
 

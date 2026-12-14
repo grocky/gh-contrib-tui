@@ -103,8 +103,8 @@ func (c *Client) FetchContributions(ctx context.Context, username string, window
 	})
 }
 
-// resolveUser confirms the login exists and picks up the display name, along
-// with the node ID the branch scan filters commit history by.
+// resolveUser confirms the login exists and picks up the display name and
+// avatar, along with the node ID the branch scan filters commit history by.
 func (c *Client) resolveUser(ctx context.Context, gql *githubv4.Client, username string) (*contrib.Report, githubv4.ID, error) {
 	var q userQuery
 	if err := gql.Query(ctx, &q, map[string]any{"login": githubv4.String(username)}); err != nil {
@@ -113,7 +113,11 @@ func (c *Client) resolveUser(ctx context.Context, gql *githubv4.Client, username
 	if q.User.Login == "" {
 		return nil, nil, ErrUserNotFound
 	}
-	report := &contrib.Report{Login: string(q.User.Login), Name: string(q.User.Name)}
+	report := &contrib.Report{
+		Login:     string(q.User.Login),
+		Name:      string(q.User.Name),
+		AvatarURL: uriString(q.User.AvatarURL),
+	}
 	return report, q.User.ID, nil
 }
 

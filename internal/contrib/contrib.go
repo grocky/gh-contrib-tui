@@ -21,6 +21,10 @@ type Report struct {
 	Name       string
 	Collection Collection
 
+	// AvatarURL is the profile picture. Reports cached before it was fetched
+	// carry none, so renderers must cope with it empty.
+	AvatarURL string
+
 	// Warnings records sources that could not be read, so a partial report is
 	// never mistaken for a complete one.
 	Warnings []string

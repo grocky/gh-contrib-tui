@@ -17,6 +17,7 @@ import (
 
 	"github.com/grocky/gh-contrib-tui/internal/contrib"
 	"github.com/grocky/gh-contrib-tui/internal/ghapi"
+	"github.com/grocky/gh-contrib-tui/internal/logging"
 	"github.com/grocky/gh-contrib-tui/internal/reportcache"
 	"github.com/grocky/gh-contrib-tui/internal/teamconfig"
 	"github.com/grocky/gh-contrib-tui/internal/web"
@@ -169,6 +170,30 @@ type fixture struct {
 	dir     fakeDirectory
 	server  *web.Server
 	handler http.Handler
+	logs    *logRecorder
+}
+
+// logRecorder keeps what the server logs, rendered the way the terminal's
+// plain logger would show it.
+type logRecorder struct {
+	mu    sync.Mutex
+	lines []string
+}
+
+func (l *logRecorder) logf(format string, args ...any) {
+	var b strings.Builder
+	logging.Notable(&b)(format, args...)
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	if line := strings.TrimSpace(b.String()); line != "" {
+		l.lines = append(l.lines, line)
+	}
+}
+
+func (l *logRecorder) all() []string {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return slices.Clone(l.lines)
 }
 
 func newFixture(t *testing.T) *fixture {
@@ -187,8 +212,9 @@ func newFixture(t *testing.T) *fixture {
 			{Login: "octo", Name: "Octo Cat", Active: true},
 			{Login: "mona", Name: "Mona Lisa", Active: true},
 		}},
+		logs: &logRecorder{},
 	}
-	f.server = web.NewServer(f.svc, f.teams, f.cache, f.dir, "github.example.com", nil)
+	f.server = web.NewServer(f.svc, f.teams, f.cache, f.dir, "github.example.com", f.logs.logf)
 	t.Cleanup(f.server.Close)
 	f.handler = f.server.Handler()
 	return f
@@ -827,4 +853,38 @@ func TestDetails_RefreshFollowsAFetchPastAFreshReport(t *testing.T) {
 
 	_, body := f.get(t, "/people/mona?refresh=1")
 	mustContain(t, body, "Mona Lisa", `data-progress="/progress?login=mona&amp;refresh=1&amp;view=details"`)
+}
+
+// The terminal running the server shows what each fetch is doing, as the
+// page does, so a slow or failing fetch can be followed from either.
+func TestProgress_LogsEachFetchAsItGoes(t *testing.T) {
+	t.Parallel()
+	f := newFixture(t)
+	f.svc.errs = map[string]error{"hubot": errors.New("network down")}
+	r := busyReport()
+	r.Incomplete = true
+	r.Warnings = []string{"commits unavailable: GitHub rate limit"}
+	f.svc.reports["mona"] = r
+
+	f.stream(t, "/progress?login=mona&login=hubot&from=2026-07-01&to=2026-07-29")
+
+	window := "2026-07-01..2026-07-29"
+	want := []string{
+		"mona " + window + ": fetching",
+		"mona " + window + ": searching commits",
+		"mona " + window + ": commits unavailable: GitHub rate limit",
+		"mona " + window + ": incomplete after ",
+		"hubot " + window + ": fetching",
+		"hubot " + window + ": searching commits",
+		"hubot " + window + ": failed after ",
+	}
+	logs := strings.Join(f.logs.all(), "\n")
+	for _, w := range want {
+		if !strings.Contains(logs, w) {
+			t.Errorf("logs missing %q; got:\n%s", w, logs)
+		}
+	}
+	if !strings.Contains(logs, "network down") {
+		t.Errorf("the failure's reason should be logged; got:\n%s", logs)
+	}
 }

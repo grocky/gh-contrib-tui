@@ -2,6 +2,7 @@ package web
 
 import (
 	"context"
+	"fmt"
 	"strings"
 	"sync"
 	"time"
@@ -101,10 +102,31 @@ func (s *Server) runFetch(ctx context.Context, key string, j *job) {
 	defer s.jobsWG.Done()
 	defer j.cancel()
 
-	report, err := s.svc.FetchContributionsReporting(ctx, j.login, j.window, j.setMessage)
-	if err != nil {
-		s.logf("[red]fetching %s failed: %v[-]", j.login, err)
-	} else {
+	// Every line names the fetch, since a dashboard runs several at once and
+	// their steps interleave.
+	label := fmt.Sprintf("%s %s..%s", j.login,
+		j.window.From.UTC().Format(contrib.DateFormat), j.window.To.UTC().Format(contrib.DateFormat))
+	s.logf("%s: fetching", label)
+	started := time.Now()
+	progress := func(message string) {
+		j.setMessage(message)
+		s.logf("%s: %s", label, message)
+	}
+
+	report, err := s.svc.FetchContributionsReporting(ctx, j.login, j.window, progress)
+	took := time.Since(started).Round(100 * time.Millisecond)
+	switch {
+	case err != nil:
+		s.logf("[red]%s: failed after %s: %v[-]", label, took, err)
+	default:
+		for _, warning := range report.Warnings {
+			s.logf("[yellow]%s: %s[-]", label, warning)
+		}
+		if report.Incomplete {
+			s.logf("[yellow]%s: incomplete after %s; not cached[-]", label, took)
+		} else {
+			s.logf("[green]%s: done in %s, %d contributions[-]", label, took, report.Collection.Calendar.Total)
+		}
 		s.store(j.login, j.window, report)
 	}
 	j.finish(report, err)

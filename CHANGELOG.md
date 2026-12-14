@@ -9,6 +9,8 @@ and versions follow [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+## [v0.2.0] - 2026-12-14
+
 ### Added
 
 - `--web` serves the dashboard and details pages in your browser and opens it

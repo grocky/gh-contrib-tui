@@ -54,9 +54,10 @@ nfpms:
 checksum:
   name_template: checksums.txt
 
-# Release notes come from CHANGELOG.md (see release.yml), not the commit list.
-changelog:
-  disable: true
+# Release notes come from CHANGELOG.md: release.yml passes the version's section
+# as --release-notes, which replaces the commit list. Do not set
+# `changelog.disable`: it skips loading those notes too, and the release goes
+# out with no notes at all.
 
 release:
   footer: |
